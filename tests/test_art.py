@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Tests for tools/omarock-art, which fetches and checks cover art for the
 panel outside the shell: against servers on 127.0.0.1 only (the harness's
-fake art, tools/capture/fake_art.py, and a few made here), with a cache folder
-of its own.
+fake art, tools/capture/fake_art.py, and a few made here), each named to the
+helper as a local source (it takes art from nowhere else but the public
+internet), with a cache folder of its own. Nothing here reaches another
+machine: the private and public addresses below are refused before any
+connection, or played by stand-ins.
 
     python3 -I tests/test_art.py
 """
@@ -106,10 +109,22 @@ class Silent:
                 return
 
 
-def run(folder, urls, deadline=2, extra=(), env=None):
+def local_servers(urls):
+    """The test servers among urls (on 127.0.0.1), as the panel names its
+    local sources to the helper: every path."""
+    found = []
+    for url in urls:
+        if url.split("://", 1)[-1].startswith("127.0.0.1:"):
+            line = "allow " + url.split("/art/", 1)[0].split("/cover", 1)[0] + " /"
+            if line not in found: found.append(line)
+    return found
+
+
+def run(folder, urls, deadline=2, extra=(), env=None, allow=None):
     started = time.monotonic()
+    lines = (local_servers(urls) if allow is None else list(allow)) + list(urls)
     result = subprocess.run([sys.executable, "-I", str(HELPER), "--dir", str(folder), "--deadline", str(deadline), *extra],
-                            input="\n".join(urls) + "\n", capture_output=True, text=True, timeout=60, env=env)
+                            input="\n".join(lines) + "\n", capture_output=True, text=True, timeout=60, env=env)
     answers = [json.loads(line) for line in result.stdout.splitlines()]
     return {a["url"]: a for a in answers}, answers, result, time.monotonic() - started
 
@@ -143,6 +158,99 @@ def https(tmp):
     check("https: a certificate that doesn't check out is refused",
           by[base + "good.png"].get("refused") == "its server's certificate doesn't check out", repr(by[base + "good.png"]))
     server.shutdown()
+
+
+def public_servers(listener, port):
+    """The marketplace's review (Medium, SSRF): an address comes from a
+    station's or a stream's metadata, so only a server on the public internet
+    is fetched from, every address a name gives checked, each redirect again;
+    a local source only as the panel names it."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        log = tmp / "requests.log"
+        log.touch()
+        server = fake_art.Server(("127.0.0.1", 0), fake_art.Handler)
+        server.daemon_threads = True
+        server.log_path = log
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        p = server.server_address[1]
+        base = f"http://127.0.0.1:{p}/art/"
+        # None named: each refused before a connection (so at once, and
+        # nothing reaches the fake).
+        private = ["http://10.0.0.1/cover.png", "http://172.16.0.1/cover.png", "http://192.168.1.1/cover.png",
+                   "http://169.254.169.254/latest/meta-data/", "http://100.64.0.10:8710/v1/artwork/x",
+                   "http://[fd00::1]/cover.png", "http://[fe80::1]/cover.png", "http://[::ffff:10.0.0.1]/cover.png",
+                   "http://[64:ff9b::c0a8:101]/cover.png", "http://[::c0a8:101]/cover.png",
+                   "http://[2002:c0a8:101::1]/cover.png", "http://224.0.0.1/cover.png", "http://[ff02::1]/cover.png",
+                   "http://0.0.0.0:%d/art/good.png" % p, base + "good.png", "http://[::1]:%d/art/good.png" % p,
+                   "http://[::ffff:127.0.0.1]:%d/art/good.png" % p, "http://localhost:%d/art/good.png" % p,
+                   "http://2130706433:%d/art/good.png" % p, "http://127.1:%d/art/good.png" % p]
+        by, _, result, took = run(tmp / "a", private, allow=())
+        wrong = {u: by.get(u) for u in private if (by.get(u) or {}).get("refused") != "a server that isn't on the public internet"}
+        check("private, local, loopback, multicast and mapped addresses, by any spelling: refused", not wrong, repr(wrong))
+        check("each before any connection: at once, and the fake asked for nothing",
+              took < 3 and log.read_text() == "", f"{took:.1f} s, {log.read_text()[:200]}")
+        check("a refusal of that kind is for a day", all(by[u]["again"] == art.REFUSED_FOR for u in private))
+
+        # Named, with a path: that path only, and no "." or ".." in it.
+        by, _, _, _ = run(tmp / "b", [base + "good.png", f"http://127.0.0.1:{p}/other.png", base + "../art/good.png",
+                                       base + "%2e%2e/art/good.png", f"http://localhost:{p}/art/good.png",
+                                       base + "to-localhost", base + "hops-3"], allow=[f"allow http://127.0.0.1:{p} /art/"])
+        check("a named local source: its art is fetched, a redirect that stays on it followed",
+              "file" in by[base + "good.png"] and "file" in by[base + "hops-3"], repr(by))
+        check("not under its path, with .. in it (even encoded), by another name, or a redirect away: refused",
+              all(by[u].get("refused") == "a server that isn't on the public internet"
+                  for u in (f"http://127.0.0.1:{p}/other.png", base + "../art/good.png", base + "%2e%2e/art/good.png",
+                            f"http://localhost:{p}/art/good.png", base + "to-localhost")), repr(by))
+        check("a source line that isn't one is left out",
+              art.source("allow ftp://127.0.0.1 /") is None and art.source("allow http://127.0.0.1 art") is None
+              and art.source("allow http://127.0.0.1:8720") is None
+              and art.source("allow http://127.0.0.1:8720/ /art/") == (("http", "127.0.0.1", 8720), "/art/")
+              and art.source("allow http://Mac.LOCAL:8710 /v1/artwork/") == (("http", "mac.local", 8710), "/v1/artwork/"))
+        server.shutdown()
+
+    # A name: every address it gives is checked first, and the one checked is
+    # the one connected to (it isn't looked up again). Played by a stand-in
+    # for the lookup, so nothing here reaches another machine.
+    looked, real_resolve = [], art.resolve
+
+    def answers(*addresses):
+        def resolve(host, port, until):
+            looked.append(host)
+            return [(socket.AF_INET6 if ":" in a else socket.AF_INET, socket.SOCK_STREAM, 6, "",
+                     (a, port, 0, 0) if ":" in a else (a, port)) for a in addresses]
+        return resolve
+    for addresses, what in ((("10.1.2.3",), "a name for a private address"),
+                            (("93.184.215.14", "192.168.0.10"), "a name for a public and a private address"),
+                            (("2606:2800:21f:cb07:6820:80da:af6b:8b2c", "fd12::5"), "IPv6, one of them private")):
+        art.resolve = answers(*addresses)
+        why = refused("", lambda: art.connect("art.example", 80, time.monotonic() + 2))
+        check(f"{what}: refused before connecting", why == "a server that isn't on the public internet", repr(why))
+    # A public address of this machine's own: played by 127.0.0.1 taken for
+    # public, the listener this account's.
+    art.resolve, real_public = answers("127.0.0.1"), art.public
+    art.public = lambda address: True
+    why = refused("", lambda: art.connect("art.example", port, time.monotonic() + 2))
+    check("a public address of this machine's own: refused", why == "a server on this machine", repr(why))
+    art.public = real_public
+    check("a name is looked up once a connection", looked.count("art.example") == 4, repr(looked))
+    art.resolve = real_resolve
+
+    # A local source's .local name: through omarock-resolve (a stand-in here),
+    # which refuses one answered from this machine.
+    with tempfile.TemporaryDirectory() as tmp:
+        stand_in = Path(tmp) / "omarock-resolve"
+        real_tool = art.RESOLVE
+        art.RESOLVE = stand_in
+        stand_in.write_text("#!/bin/sh\necho 127.0.0.1\n")
+        stand_in.chmod(0o700)
+        sock = art.connect("Mac.local", port, time.monotonic() + 2, local=True)
+        check("a local source's .local name: the address omarock-resolve gives", sock.getpeername()[:2] == ("127.0.0.1", port))
+        sock.close()
+        stand_in.write_text("#!/bin/sh\necho 'Mac.local points to this machine' >&2\nexit 9\n")
+        why = refused("", lambda: art.connect("Mac.local", port, time.monotonic() + 2, local=True))
+        check("one omarock-resolve says points to this machine: refused", why == "Mac.local points to this machine", repr(why))
+        art.RESOLVE = real_tool
 
 
 def main():
@@ -212,6 +320,8 @@ def main():
                            ("loop", "more than 3 redirects"), ("hops-4", "more than 3 redirects"),
                            ("to-file", "not an http or https address"), ("webp.png", "a WebP image"),
                            ("pdf.png", "not a JPEG, PNG, GIF or icon"), ("missing.png", "its server said 404"),
+                           ("to-private", "a server that isn't on the public internet"),
+                           ("to-localhost", "a server that isn't on the public internet"),
                            ("trickle.png", "no answer in time")):
             check(f"{name}: refused, {want}", why(name) == want, repr(by[base + name]))
         check("refusals that may pass are asked again sooner", by[base + "trickle.png"]["again"] == art.FAILED_FOR
@@ -317,13 +427,14 @@ def main():
     real = art.owners
     for found, what in (([os.getuid() + 1], "another account's"), ([], "one whose owner can't be found")):
         art.owners = lambda peer, ours, found=found: found
-        why = refused("", lambda: art.connect("127.0.0.1", port, time.monotonic() + 2))
+        why = refused("", lambda: art.connect("127.0.0.1", port, time.monotonic() + 2, local=True))
         check(f"a loopback server that's {what} is refused", why == "a server on this machine another account runs", repr(why))
     art.owners, art.loopback, near = (lambda peer, ours: []), (lambda ip: False), art.loopback
-    sock = art.connect("127.0.0.1", port, time.monotonic() + 2)
+    sock = art.connect("127.0.0.1", port, time.monotonic() + 2, local=True)
     check("one on another machine (not in this one's socket table) is fine", sock is not None)
     sock.close()
     art.owners, art.loopback = real, near
+    public_servers(listener, port)
     listener.close()
 
     # ---- The checks themselves ----

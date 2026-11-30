@@ -13,8 +13,22 @@ makes. For each it answers a line of JSON on stdout, as each is done:
 
 - http and https only, at most 3 redirects, each checked the same way (none
   from https to http), and 10 s in all; at most 2 MiB read, refused as soon as
-  it's more. A server on this machine (omarock-sxm's art, or an address of
-  this machine's own) only if this account runs it.
+  it's more.
+- Public servers only. An address comes from a station's or a stream's
+  metadata, anyone's to choose, so a server on a private or local network (a
+  router, a NAS, a cloud's metadata service: 10/8, 172.16/12, 192.168/16,
+  169.254/16, 100.64/10, fc00::/7, fe80::/10, loopback, multicast, reserved,
+  and the same in IPv4-mapped, NAT64, 6to4 and Teredo forms) is refused, as
+  is any server on this machine. Each name is looked up once, every address
+  it gives is checked, and the connection goes to the address checked, so a
+  name can't answer otherwise in between; each redirect is checked again.
+- The panel names the local sources it needs, before the addresses, one a
+  line, "allow ORIGIN PATH": omarock-sxm's art (/art/ on 127.0.0.1) and the
+  Apple Music bridge's (/v1/artwork/ on the Mac). An address there is
+  allowed on a private network, a .local name looked up by omarock-resolve,
+  and one on this machine only if this account runs it. Only as the address
+  asked for, or a redirect that stays on it: a redirect from anywhere else
+  to a local source is refused too.
 - Only what its bytes say it is, never what the server says: JPEG and PNG, at
   most 4096 pixels a side. A PNG keeps only the chunks that draw it (IHDR,
   PLTE, tRNS, IDAT, IEND), and its image data must inflate to its size and no
@@ -31,12 +45,14 @@ makes. For each it answers a line of JSON on stdout, as each is done:
 """
 import hashlib
 import http.client
+import ipaddress
 import json
 import os
 from pathlib import Path
 import socket
 import ssl
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -50,6 +66,7 @@ MAX_GIF_SIDE = 1024
 MAX_SCANS = 100
 MAX_REDIRECTS = 3
 MAX_URLS = 64
+MAX_SOURCES = 8
 MAX_URL = 4096
 WORKERS = 4
 REFUSED_FOR = 24 * 3600
@@ -125,6 +142,30 @@ def resolve(host, port, until):
     return found["addresses"]
 
 
+RESOLVE = Path(__file__).resolve().parent / "omarock-resolve"
+
+
+def resolve_local(host, port, until):
+    """A local source's .local name, looked up through avahi itself
+    (omarock-resolve), which refuses one answered from this machine."""
+    try:
+        done = subprocess.run([str(RESOLVE), host], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                              timeout=max(0.1, min(13, until - time.monotonic())))
+    except subprocess.TimeoutExpired:
+        raise failed("no answer in time")
+    except OSError:
+        raise failed("can't look up its server's name")
+    address = done.stdout.strip().split("\n")[0]
+    if done.returncode == 9: raise Refused(f"{host} points to this machine")
+    if done.returncode != 0 or not address: raise failed("its server's name doesn't resolve")
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        raise failed("its server's name doesn't resolve")
+    if ip.version == 6: return [(socket.AF_INET6, socket.SOCK_STREAM, 0, "", (address, port, 0, 0))]
+    return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", (address, port))]
+
+
 def proc_address(ip, port):
     """An address as /proc/net/tcp and tcp6 show it: each 32-bit word of the
     address in hex, in this machine's byte order, then the port."""
@@ -156,8 +197,63 @@ def loopback(ip):
     return ip.startswith("127.") or ip in ("::1", "localhost") or ip.startswith("::ffff:127.")
 
 
-def connect(host, port, until):
-    for family, kind, proto, _, address in resolve(host, port, until):
+NAT64 = ipaddress.ip_network("64:ff9b::/96")
+UNICAST6 = ipaddress.ip_network("2000::/3")
+
+
+def public(address):
+    """Whether an address is a server on the public internet: not a private,
+    shared, link-local, loopback, multicast or reserved one, nor one of those
+    inside an IPv6 address (IPv4-mapped, NAT64's, 6to4's, Teredo's)."""
+    try:
+        ip = ipaddress.ip_address(str(address).split("%", 1)[0])
+    except ValueError:
+        return False
+    if ip.version == 6:
+        if ip.ipv4_mapped: return public(ip.ipv4_mapped)
+        if ip in NAT64: return public(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+        if ip not in UNICAST6 or ip.sixtofour or ip.teredo: return False
+    return ip.is_global and not ip.is_multicast
+
+
+def origin(scheme, host, port):
+    return scheme, host.lower().rstrip("."), port
+
+
+def source(line):
+    """An "allow ORIGIN PATH" line: (origin, path), or None."""
+    parts = line.split()
+    if len(parts) != 3 or parts[0] != "allow" or not parts[2].startswith("/"): return None
+    try:
+        scheme, host, port, _ = parse(parts[1])
+    except Refused:
+        return None
+    return origin(scheme, host, port), parts[2]
+
+
+def local_source(sources, scheme, host, port, target):
+    """Whether target on that server is one of the local sources the panel
+    named: its origin, and a path under the source's, with no "." or ".."
+    in it (nor encoded), which the server would take out."""
+    path = target.split("?", 1)[0]
+    segments = urllib.parse.unquote(path).replace("\\", "/").split("/")
+    if any(s in (".", "..") for s in segments): return False
+    here = origin(scheme, host, port)
+    return any(here == there and path.startswith(prefix) for there, prefix in sources)
+
+
+def connect(host, port, until, local=False):
+    """A connection to the server, checked: a public one, or, for a local
+    source the panel named (local), one on a private network too, or this
+    account's own on this machine. Each address the name gives is checked
+    before any is tried, and the one checked is the one connected to."""
+    if local and host.lower().rstrip(".").endswith(".local"):
+        addresses = resolve_local(host, port, until)
+    else:
+        addresses = resolve(host, port, until)
+    if not local and not all(public(address[0]) for _, _, _, _, address in addresses):
+        raise Refused("a server that isn't on the public internet")
+    for family, kind, proto, _, address in addresses:
         remaining = until - time.monotonic()
         if remaining <= 0: break
         sock = socket.socket(family, kind, proto)
@@ -174,6 +270,10 @@ def connect(host, port, until):
         # be checked.
         peer, ours = sock.getpeername()[:2], sock.getsockname()[:2]
         found = owners(peer, ours)
+        if found and not local:
+            # A public address of this machine's own.
+            sock.close()
+            raise Refused("a server on this machine")
         if any(uid != os.getuid() for uid in found) or (not found and loopback(peer[0])):
             sock.close()
             raise failed("a server on this machine another account runs")
@@ -191,9 +291,9 @@ def shut(live):
         pass
 
 
-def request(scheme, host, port, target, until, max_bytes):
+def request(scheme, host, port, target, until, max_bytes, local=False):
     """One GET: (None, body), or (a redirect's Location, None)."""
-    live = {"sock": connect(host, port, until), "late": False}
+    live = {"sock": connect(host, port, until, local), "late": False}
     stop = threading.Timer(max(0, until - time.monotonic()), shut, (live,))
     stop.daemon = True
     stop.start()
@@ -261,16 +361,20 @@ def too_big(max_bytes):
     return f"bigger than {max_bytes // (1024 * 1024)} MiB" if max_bytes >= 1024 * 1024 else f"bigger than {max_bytes} bytes"
 
 
-def fetch(url, until, max_bytes):
+def fetch(url, until, max_bytes, sources=()):
     """The body at url, following at most MAX_REDIRECTS redirects, each to an
     http or https address, and none from https back to http (as Qt's own
-    requests don't)."""
-    secure = False
+    requests don't). A local source (sources) only as the address asked for,
+    or a redirect that stays on its server."""
+    secure, first = False, None
     for hop in range(MAX_REDIRECTS + 1):
         scheme, host, port, target = parse(url)
         if secure and scheme != "https": raise Refused("a redirect from https to http")
         secure = scheme == "https"
-        location, body = request(scheme, host, port, target, until, max_bytes)
+        here = origin(scheme, host, port)
+        if first is None: first = here
+        local = here == first and local_source(sources, scheme, host, port, target)
+        location, body = request(scheme, host, port, target, until, max_bytes, local)
         if location is None: return body
         if hop == MAX_REDIRECTS: raise Refused(f"more than {MAX_REDIRECTS} redirects")
         url = urllib.parse.urljoin(url, location)
@@ -640,7 +744,7 @@ def write(path, data):
         raise
 
 
-def make(url, folder, deadline, max_bytes):
+def make(url, folder, deadline, max_bytes, sources=()):
     """The answer for one address: from the cache, else fetched and checked."""
     key = hashlib.sha256(url.encode("utf-8", "surrogatepass")).hexdigest()
     for kind in ("jpg", "png"):
@@ -659,7 +763,7 @@ def make(url, folder, deadline, max_bytes):
         pass
     try:
         if len(url) > MAX_URL: raise Refused("too long an address")
-        kind, image = vet(fetch(url, time.monotonic() + deadline, max_bytes))
+        kind, image = vet(fetch(url, time.monotonic() + deadline, max_bytes, sources))
     except Refused as e:
         write(refusal, json.dumps({"why": e.why, "until": time.time() + e.again}).encode())
         return {"refused": e.why, "again": e.again}
@@ -718,10 +822,13 @@ def main():
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(folder, 0o700)
 
-    urls = []
-    for line in sys.stdin.buffer.read((MAX_URL + 2) * MAX_URLS).split(b"\n"):
+    urls, sources = [], []
+    for line in sys.stdin.buffer.read((MAX_URL + 2) * (MAX_URLS + MAX_SOURCES)).split(b"\n"):
         url = line.strip().decode("utf-8", "replace")
-        if url and url not in urls: urls.append(url)
+        if url.startswith("allow "):
+            allowed = source(url)
+            if allowed and len(sources) < MAX_SOURCES: sources.append(allowed)
+        elif url and url not in urls: urls.append(url)
     urls = urls[:MAX_URLS]
 
     lock, answered, waiting = threading.Lock(), set(), list(urls)
@@ -739,7 +846,7 @@ def main():
                 if not waiting: return
                 url = waiting.pop(0)
             try:
-                reply = make(url, folder, deadline, max_bytes)
+                reply = make(url, folder, deadline, max_bytes, sources)
             except Exception as e:  # noqa: BLE001
                 reply = {"refused": "omarock-art failed (" + type(e).__name__ + ")", "again": FAILED_FOR}
             answer(url, reply)

@@ -3948,7 +3948,15 @@ Panel {
       home + "/.local/share/omarock-soloist", home + "/.cache/omarock-soloist"]
   }
 
-  ArtCache { id: artCache }
+  ArtCache {
+    id: artCache
+    // Art on this machine or the home network: omarock-sxm's and the
+    // bridge's, while they're on; artServers (file only) for the harness's fakes.
+    sources: (root.sxmEnabled ? [{ origin: root.sxmService, path: "/art/" }] : [])
+      .concat(root.appleConfigured ? [{ origin: root.appleBridge, path: "/v1/artwork/" }] : [])
+      .concat((Array.isArray(root.setting("artServers", [])) ? root.setting("artServers", []) : [])
+        .map(function(o) { return { origin: String(o), path: "/" } }))
+  }
 
   RadioClient {
     id: radio

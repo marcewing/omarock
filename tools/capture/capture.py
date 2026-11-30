@@ -463,7 +463,7 @@ def spotify_scenario(host, output, socket_path, failures):
           "the panel shows Spotify's song: " + s["nowPlaying"] + " | " + s["stateText"], failures)
     check(s["rows"] == ["queue:New Day Rising", "queue:Girl Who Lives on Heaven Hill", "queue:Celebrated Summer"],
           "the queue is Spotify's", failures)
-    check(s["bar"]["text"] == "Hüsker Dü — New Day Rising" and "/art/c9a227/" in s["bar"]["cover"],
+    check(s["bar"]["text"] == "Hüsker Dü — New Day Rising" and "/v1/artwork/c9a227/" in s["bar"]["cover"],
           "the bar shows Spotify's song and cover", failures)
     host.grab(output / "compact-spotify.png")
 
@@ -583,10 +583,10 @@ def apple_scenario(host, output, socket_path, failures):
     check(("POST", "/v1/resume", {}) in bridge_requests("/v1/resume"), "switching resumes Apple Music", failures)
     check(s["nowPlaying"] == "New Day Rising · Hüsker Dü" and s["stateText"].startswith("Apple Music · Playing · song 1 of 3"),
           "the panel shows Apple Music's song: " + s["nowPlaying"] + " | " + s["stateText"], failures)
-    check("/art/c9a227/720x720bb.png" in s["coverUrl"], "the cover is Apple's artwork: " + s["coverUrl"], failures)
+    check("/v1/artwork/c9a227/720x720bb.png" in s["coverUrl"], "the cover is Apple's artwork: " + s["coverUrl"], failures)
     check(s["rows"] == ["queue:New Day Rising", "queue:Girl Who Lives on Heaven Hill", "queue:Celebrated Summer"],
           "the queue is Apple Music's", failures)
-    check(s["bar"]["text"] == "Hüsker Dü — New Day Rising" and "/art/c9a227/" in s["bar"]["cover"],
+    check(s["bar"]["text"] == "Hüsker Dü — New Day Rising" and "/v1/artwork/c9a227/" in s["bar"]["cover"],
           "the bar shows Apple Music's song and cover", failures)
     host.grab(output / "compact-apple.png")
     host.call("close")
@@ -4574,6 +4574,23 @@ def remote_art_scenario(host, output, socket_path, failures):
     check(host.call("artLocal", split) == "" and host.call("artState", split) == ""
           and host.call("artLocal", file_url := "file://" + str(ztxt)) == file_url,
           "an address with a line break isn't asked for; a file:// one shows as it is", failures)
+    # The marketplace's review (Medium, SSRF): a logo's or ICY artwork's
+    # address is anyone's to choose, so one off the public internet (a router,
+    # a cloud's metadata service, this machine) is refused before any
+    # connection. The fakes here are art servers the panel names to the
+    # helper (artServers; the bridge's under /v1/artwork/ only).
+    private = ["http://192.0.2.1/logo.png", "http://169.254.169.254/latest/meta-data/",
+               "http://[::ffff:10.0.0.1]/logo.png", f"http://127.0.0.1:{BRIDGE['port']}/v1/health",
+               f"http://localhost:{BRIDGE['port']}/v1/artwork/c9a227/60x60bb.png"]
+    for url in private: host.call("artLocal", url)
+    try:
+        wait_for(lambda: all(host.call("artState", u).startswith("refused") for u in private), "private addresses", timeout=10)
+    except RuntimeError:
+        pass
+    states = {u: host.call("artState", u) for u in private}
+    check(all(v == "refused: a server that isn't on the public internet" for v in states.values()),
+          "art on a private network, a cloud's metadata, the bridge off its artwork path or by another name: "
+          "refused: " + repr(states), failures)
 
     # Tuned: the station's logo on the card and the bar; a song's ICY art
     # once it has a file, the station's logo when it's refused.

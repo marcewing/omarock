@@ -31,7 +31,10 @@
 // a live stream that lost its connection is played again before omarock
 // gives up; and the addresses the test
 // harness points at its fakes, `spotifyService`, `sxmService`, `radioBrowser`,
-// `chartSource` (Wikipedia, for Time Machine's charts) and `appleTokenFile`.
+// `chartSource` (Wikipedia, for Time Machine's charts) and `appleTokenFile`,
+// and `artServers`, the fakes whose art the covers may show from this
+// machine (tools/omarock-art takes art only from the public internet, and
+// omarock-sxm's and the bridge's).
 // Panel.qml gives each its default.
 //
 // Spotify, SiriusXM, Apple Music and omarock's sound output are each set up

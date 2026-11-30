@@ -245,9 +245,22 @@ mpd with mpd's `null` output, or a private PipeWire.
   it's refused. Asking is what fetches: a batch of addresses to each of three
   helpers at once, on stdin, the newest first (the rows in view). For each,
   the helper takes http or https only, at most 3 redirects (each checked, none
-  from https to http), 10 s and 2 MiB in all, refused as it reads, and a
-  server on this machine only if this account runs it (the socket table, as
-  above). It keeps only what the bytes say: JPEG and PNG of at most 4096 a
+  from https to http), 10 s and 2 MiB in all, refused as it reads. And only a
+  server on the public internet: the address is someone else's to choose, so
+  one on a private or local network (a router's, a NAS's, a cloud's metadata
+  service at 169.254.169.254; loopback, multicast, reserved; the same inside
+  an IPv6 address, IPv4-mapped, NAT64's, 6to4's or Teredo's) is refused before
+  any connection, as is any server on this machine, found in the socket table
+  as above. Each name is looked up once, every address it gives is checked,
+  and the connection is made to the address checked, so the name can't answer
+  otherwise in between; each redirect is checked again. The panel names the
+  two local sources covers need, ahead of the addresses (`allow ORIGIN PATH`),
+  each while its source is on: omarock-sxm's art (`/art/` on 127.0.0.1) and the
+  bridge's (`/v1/artwork/` on the Mac, its .local name looked up by
+  `tools/omarock-resolve`). There a private address is fine, and one on this
+  machine only if this account runs it, but only as the address asked for or a
+  redirect that stays on that server, under that path, with no `.` or `..` in
+  it. It keeps only what the bytes say: JPEG and PNG of at most 4096 a
   side, a PNG cut to IHDR, PLTE, tRNS, IDAT and IEND, its image data
   inflating to its size and no more, a JPEG cut to its frame, tables and
   scans and its JFIF and Adobe markers; a Windows icon (most favicons) or a
@@ -363,7 +376,9 @@ everything else:
 The panel finds the fakes through settings that are in no settings screen,
 only in the file (Settings.js): `spotifyService`, `sxmService`, `radioBrowser`,
 `chartSource` and `appleTokenFile`. Pointing them elsewhere on a real machine
-works the same.
+works the same. `artServers` lists the fakes whose covers `tools/omarock-art`
+may take from this machine (the radio's and Spotify's: the real ones' art is
+on the public internet).
 
 `apple-bridge/test-scripts.zsh` runs the Mac installer's and `build.sh`'s
 helpers against a stand-in bridge on a scratch port, with a scratch support

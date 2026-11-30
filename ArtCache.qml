@@ -16,6 +16,11 @@ Item {
   id: root
 
   property int batch: 8
+  // The local servers whose art the panel needs, as [{ origin, path }]:
+  // omarock-sxm's and the Apple Music bridge's. The helper takes art from
+  // nowhere else but the public internet (a station's logo could name a
+  // router or a NAS), and from these only under their path.
+  property var sources: []
   // Bumped as answers come, in any panel: what a binding calling local() hears.
   property int version: 0
   signal changed()
@@ -87,6 +92,16 @@ Item {
     }
   }
 
+  // "allow ORIGIN PATH" lines for the helper, ahead of the addresses.
+  function allowLines() {
+    var lines = ""
+    ;(Array.isArray(root.sources) ? root.sources : []).forEach(function(s) {
+      var origin = String(s && s.origin || ""), path = String(s && s.path || "")
+      if (/^https?:\/\/[^\s\/]+\/?$/i.test(origin) && /^\/[^\s]*$/.test(path)) lines += "allow " + origin + " " + path + "\n"
+    })
+    return lines
+  }
+
   // One run of the helper: a batch of addresses on stdin (never its command
   // line), a line of JSON back for each as it's done. It keeps its own
   // deadlines; this one is for a helper that doesn't.
@@ -102,7 +117,7 @@ Item {
       helper.urls = list
       helper.answered = {}
       helper.busy = true
-      helper.input = list.join("\n") + "\n"
+      helper.input = root.allowLines() + list.join("\n") + "\n"
       helper.command = ["python3", "-I", root.tool]
       helper.stdinEnabled = true
       helper.running = true

@@ -39,7 +39,7 @@ PORT = 0
 
 
 def art(color):
-    return {"url": f"http://127.0.0.1:{PORT}/art/{color}/{{w}}x{{h}}bb.png", "width": 1200, "height": 1200,
+    return {"url": f"http://127.0.0.1:{PORT}/v1/artwork/{color}/{{w}}x{{h}}bb.png", "width": 1200, "height": 1200,
             "bgColor": color, "textColor": "f2f2f2"}
 
 
@@ -538,9 +538,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, bridge.hostile.set(body))
         if bridge.hostile.applies(url.path):
             return bridge.hostile.answer(self)
-        if parts[:1] == ["art"]:
-            size = int(parts[2].split("x")[0])
-            color = parts[1]
+        if parts[:2] == ["v1", "artwork"] and len(parts) == 4:
+            size = int(parts[3].split("x")[0])
+            color = parts[2]
             top = tuple(int(color[i:i + 2], 16) for i in (0, 2, 4))
             with tempfile.NamedTemporaryFile(suffix=".png") as f:
                 png(Path(f.name), top, tuple(c // 3 for c in top), min(size, 512))

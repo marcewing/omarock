@@ -97,7 +97,8 @@ BIG = 3 * 1024 * 1024
 
 NAMES = ["good.jpg", "good.png", "progressive.jpg", "ztxt.png", "favicon.ico", "logo.gif", "interlaced.gif",
          "endless.png", "big.png", "big-chunked.png", "logo.svg", "not-an-image.png", "huge.png",
-         "loop", "to-file", "to-http", "hops-3", "hops-4", "trickle.png", "webp.png", "pdf.png", "missing.png"]
+         "loop", "to-file", "to-http", "hops-3", "hops-4", "trickle.png", "webp.png", "pdf.png", "missing.png",
+         "to-private", "to-localhost"]
 
 
 def serve(handler, name):
@@ -157,6 +158,13 @@ def serve(handler, name):
     if name == "to-file": return redirect("file:///etc/hostname")
     # The same server by plain http: from https, a step down.
     if name == "to-http": return redirect("http://" + handler.headers.get("Host", "127.0.0.1") + "/art/good.png")
+    # A server on no public network (192.0.2.1, a documentation address,
+    # standing in for a router's: nothing answers there), and the same server
+    # by another name (localhost): a redirect may lead only to the public
+    # internet, never back here.
+    if name == "to-private": return redirect("http://192.0.2.1/cover.png")
+    if name == "to-localhost":
+        return redirect("http://localhost:" + str(handler.server.server_address[1]) + "/art/good.png")
     if name.startswith("hops-"):
         left = int(name[5:])
         return redirect(f"/art/hops-{left - 1}" if left > 1 else "/art/good.png")

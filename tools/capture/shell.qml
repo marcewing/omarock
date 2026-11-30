@@ -40,6 +40,9 @@ ShellRoot {
       spotifyService: Quickshell.env("OMAROCK_SPOTIFY") || "http://127.0.0.1:9",
       radioBrowser: Quickshell.env("OMAROCK_RADIO") || "http://127.0.0.1:9",
       chartSource: Quickshell.env("OMAROCK_CHARTS") || "http://127.0.0.1:9",
+      // The fakes' art, on this machine: tools/omarock-art takes only these
+      // (and the fake bridge's and SiriusXM's, as the real ones').
+      artServers: [Quickshell.env("OMAROCK_SPOTIFY"), Quickshell.env("OMAROCK_RADIO")].filter(function(a) { return !!a }),
       // Which country "Your area" is likelier in: not the machine's.
       timeZone: "America/Los_Angeles" }, settings)
     Object.keys(out).forEach(function(key) { if (out[key] === null) delete out[key] })

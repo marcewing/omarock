@@ -126,7 +126,9 @@ bridge itself. Its `url` is then a bridge URL such as
 `http://100.64.0.10:8710/v1/artwork/library/song/i.AbC?w={w}&h={h}&k=3f9a…`,
 where `k` is the first 16 hex digits of HMAC-SHA256(token, "library/song/i.AbC").
 The key makes the URL its own authorization, since an image can't send the
-bearer header. omarock treats it like any other artwork template.
+bearer header. omarock treats it like any other artwork template. Its cover
+fetcher (`tools/omarock-art`) takes art from the bridge's address only under
+`/v1/artwork/`; anything else must come from the public internet.
 
 ## Endpoints
 
