@@ -1801,6 +1801,9 @@ def radio_area_scenario(host, output, failures):
     host.call("settings", json.dumps({"radioArea": "Vancouver"}))
     wait_for(lambda: host.state()["settingNotes"]["radioArea"]["text"].startswith("Vancouver, Washington"), "Vancouver, WA")
     wait_for(lambda: "station" in host.state()["settingNotes"]["radioArea"]["text"], "its stations counted")
+    # Found, the area's note can say "0 stations" a moment before its search
+    # starts: the stations themselves are what's checked.
+    wait_for(lambda: host.state()["radioLocal"], "its stations listed")
     rows = host.state()["radioLocal"]
     check(host.state()["settingNotes"]["radioArea"]["text"].startswith("Vancouver, Washington, United States, with Oregon")
           and rows[:1] == ["KOPB 91.5 Portland"] and "CBC Radio One Vancouver" not in rows,
