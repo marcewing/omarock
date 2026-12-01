@@ -386,9 +386,10 @@ stay until you remove them too.
     `lookup` setting's. It starts in the background as soon as you pick the
     year, so the chart is usually ready by the time you open it. Enter plays
     the chart from that song; the Play button plays it all, and Shuffle plays
-    it in an order of its own. The
-    Mac can take ten seconds or more to load a hundred songs: the chart stays,
-    saying so, until they play. A chart's songs stay in the queue even where
+    it in an order of its own. On Apple Music the first song plays at once,
+    and the rest goes into the queue behind it over the next few seconds (the
+    Mac looks each song up on Apple before it can queue it): playing something
+    else stops it there. A chart's songs stay in the queue even where
     the version found is a later one. What it found is kept in
     `~/.cache/omarock/charts`, so a year opens at once the next time.
 - **Playlists** are mpd's stored playlists, so `mpc` and other clients see them
@@ -532,6 +533,9 @@ A few are in the file only, for when you know you need them:
   radio station or SiriusXM channel that lost its connection, before it gives up.
 - `appleStreamLag` (1.9): how many seconds behind the Apple Music stream mpd is
   taken to play, until omarock has measured it (4 s after mpd joins the stream).
+- `appleSongsAtOnce` (10): how many songs of a long list (a Top 100, a playlist's
+  songs from Time Machine's year) go into Apple Music's queue at a time, after
+  the first plays.
 
 ## Troubleshooting
 

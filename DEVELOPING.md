@@ -530,6 +530,15 @@ is installed by `./install spotify`. It ends with "0 failure(s)".
   held to the same. Rewritten so, it gives the charts the patterns gave for
   all 77 years, and their text on 600,000 random strings
   (`tests/timemachine.test.js` keeps 20,000).
+- **Playing one on Apple Music:** the bridge looks each catalog song up on
+  Apple before it plays a list of them, one request a song (library songs go
+  200 at a time), and gives up at 20 s with a 504. A year's 99 songs took
+  12.4 s on 10-25 and over 20 s on 12-01, so nothing played. So
+  `AppleClient.playList` plays the song picked alone and adds the rest behind
+  it, `songsAtOnce` (the file-only `appleSongsAtOnce`, 10) at a time, until
+  something else is played here or Time Machine's year changes; `addList` adds
+  in turns too. The panel waits 25 s for a POST, past the bridge's 20, to say
+  its reason. omarock-spotify takes a list in one request.
 - Checked against the real catalogs (read-only searches): 99 of 1996's 100 and
   99 of 1965's 100 found on Apple Music, 15 of 15 sampled on Spotify. Some
   1960s songs are only there as later re-recordings, which then stand in.

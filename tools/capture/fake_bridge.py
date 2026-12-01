@@ -153,6 +153,10 @@ class Dropped(Exception):
     """Out of reach (POST /v1/fake/offline): the connection closes unanswered."""
 
 
+class TimedOut(Exception):
+    """The bridge's own 20 s limit: it stops, touching nothing, and says so (a 504)."""
+
+
 def public(album):
     return {k: v for k, v in album.items() if k != "tracks" and not k.startswith("_")}
 
@@ -185,6 +189,10 @@ class Bridge:
         self.orphan = False
         # Play answering 3 s late (POST /v1/fake/slow).
         self.slow = False
+        # A play (not an add) failing as the real bridge's does when Apple
+        # takes longer than its 20 s limit: a 504, the queue untouched
+        # (POST /v1/fake/playfails).
+        self.playfails = False
         # Albums and artists answering 1 s late, as a Spotify artist page
         # does (up to 13 Web API requests; POST /v1/fake/slowpages).
         self.slowpages = False
@@ -593,6 +601,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(409, {"error": str(e)})
         except Dropped:
             self.close_connection = True
+        except TimedOut:
+            return self.reply(504, {"error": "Apple Music didn't answer."})
         except KeyError as e:
             return self.reply(404, {"error": f"No such item {e}"})
         except (ValueError, IndexError) as e:
@@ -617,6 +627,8 @@ class Handler(BaseHTTPRequestHandler):
         # songs (POST /v1/fake/slow {on}): the reply waits, the rest doesn't.
         if method == "POST" and path == "play" and b.slow:
             time.sleep(3)
+        if method == "POST" and path == "play" and b.playfails and body.get("mode", "play") == "play":
+            raise TimedOut()
         with b.lock:
             if method == "POST":
                 if path == "fake/pair":
@@ -717,7 +729,7 @@ class Handler(BaseHTTPRequestHandler):
                 if path == "fake/slowsearch":
                     b.slowsearch = float(body.get("seconds", 0.5)) if body["on"] else 0
                     return {"ok": True}
-                if path in ("fake/bare", "fake/orphan", "fake/slow", "fake/slowpages"):
+                if path in ("fake/bare", "fake/orphan", "fake/slow", "fake/slowpages", "fake/playfails"):
                     setattr(b, path[5:], bool(body["on"]))
                     b.changed()
                     return {"ok": True}

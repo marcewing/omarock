@@ -285,7 +285,9 @@ Item {
   function get(path, callback, timeoutMs) { root.request("GET", path, null, callback, timeoutMs || 15000) }
 
   // A transport command; the bridge answers with its new status. One that
-  // changes what's heard (changes) shows at once (Heard.js).
+  // changes what's heard (changes) shows at once (Heard.js). The bridge
+  // gives up on a request after 20 s and says why (a 504, "Apple Music
+  // didn't answer."), so omarock waits longer than that, to hear it.
   function post(path, body, callback, changes) {
     if (changes) {
       root.acting++
@@ -300,7 +302,7 @@ Item {
       }
       if (error !== "") root.lastError = error
       if (callback) callback(data, error)
-    }, 15000)
+    }, 25000)
   }
 
   // The last /v1/health answer: omarock-spotify's says whether Soloist is
@@ -699,11 +701,61 @@ Item {
   // items: [{ kind, id, source }]; mode "play" (replace the queue, from
   // item start), "next" or "add".
   function playItems(items, mode, start, callback) {
+    if (mode === "play") root.plays++
     root.post("/v1/play", { items: items, mode: mode, start: start || 0 }, function(data, error) {
       if (mode === "play") root.catchUp(data, error)
       if (callback) callback(data, error)
     }, mode === "play")
   }
+
+  // A list of songs (a year's Top 100, a playlist's songs from Time
+  // Machine's year), played from `start` or added. The Mac's bridge looks
+  // each catalog song up on Apple before it plays any of them, one request a
+  // song: a Top 100's 99 songs took longer than the bridge waits (20 s), and
+  // nothing played (12-01). So a service that does (songsAtOnce) gets a
+  // longer list in turns: the song played first, alone, then the rest
+  // behind it, songsAtOnce at a time; an add, songsAtOnce at a time. The
+  // songs before `start` aren't queued then. The turns stop when something
+  // else is played here (`plays` moves on), or at stopAdding.
+  // failed(error): a later turn failed, and the rest stopped there.
+  property int songsAtOnce: 0  // 0: any number at once (omarock-spotify)
+  property int plays: 0
+  function playList(items, start, callback, failed) {
+    start = start || 0
+    if (root.songsAtOnce <= 0 || items.length - start <= root.songsAtOnce) {
+      root.playItems(items, "play", start, callback)
+      return
+    }
+    var run = root.plays + 1  // the play below's
+    root.playItems([items[start]], "play", 0, function(data, error) {
+      if (callback) callback(data, error)
+      if (error === "") root.addInTurns(items.slice(start + 1), run, failed)
+    })
+  }
+  function addList(items, callback, failed) {
+    if (root.songsAtOnce <= 0 || items.length <= root.songsAtOnce) {
+      root.playItems(items, "add", 0, callback)
+      return
+    }
+    var run = root.plays
+    root.playItems(items.slice(0, root.songsAtOnce), "add", 0, function(data, error) {
+      if (callback) callback(data, error)
+      if (error === "") root.addInTurns(items.slice(root.songsAtOnce), run, failed)
+    })
+  }
+  function addInTurns(items, run, failed) {
+    if (run !== root.plays || items.length === 0) return
+    var turn = items.slice(0, root.songsAtOnce)
+    root.playItems(turn, "add", 0, function(data, error) {
+      if (run !== root.plays) return
+      if (error !== "") {
+        if (failed) failed(error)
+        return
+      }
+      root.addInTurns(items.slice(turn.length), run, failed)
+    })
+  }
+  function stopAdding() { root.plays++ }
   function jump(index) { root.post("/v1/queue/jump", { index: index }, root.catchUp, true) }
   function removeAt(index) { root.post("/v1/queue/remove", { index: index }) }
 

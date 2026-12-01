@@ -5330,6 +5330,15 @@ def time_machine_scenario(host, output, socket_path, failures):
     mpd_client(socket_path, 'add "%s"' % mixed[2])
     wait_for(lambda: mpd_files(socket_path) == [mixed[1], mixed[3]], "a later song added comes out again", timeout=6)
     check(True, "a 2021 song added from another client (mpc) comes out too", failures)
+    # Played from there, it's skipped, saying why (12-01: Apple Music's
+    # looked broken, starting and stopping with no word).
+    mpd_client(socket_path, 'addid "%s" 0' % mixed[2])
+    mpd_client(socket_path, "play 0")
+    wait_for(lambda: mpd_files(socket_path) == [mixed[1], mixed[3]] and host.state()["notice"].startswith("Skipped "),
+             "a later song played is skipped", timeout=6)
+    notice = host.state()["notice"]
+    check(notice.endswith("(2021): Time Machine is at 1988") and mpd_state(socket_path)["state"] == "play",
+          "a 2021 song played is skipped, saying why, and the next plays: " + notice, failures)
     host.grab(output / "compact-time-machine.png")
     host.call("expand", "true")
     host.settle(.5)
@@ -5456,6 +5465,18 @@ def time_machine_scenario(host, output, socket_path, failures):
     check(host.state()["nowPlaying"].startswith("Something I Learned Today") and removed == [0],
           "Apple Music's queue: past 1989's song playing to 1984's, it taken out, and the chart's song kept: " + str(removed),
           failures)
+    notice = host.state()["notice"]
+    check(notice.startswith("Skipped ") and notice.endswith("(1989): Time Machine is at 1985"),
+          "and says why it skipped it: " + notice, failures)
+    # Nothing after it from 1985 or before: it pauses, saying why.
+    request = urllib.request.Request(f"http://127.0.0.1:{BRIDGE['port']}/v1/play", method="POST",
+                                     data=json.dumps({"items": songs("c-so-8"), "mode": "play"}).encode(),
+                                     headers={"Authorization": "Bearer fake-bridge-token", "Content-Type": "application/json"})
+    urllib.request.urlopen(request, timeout=5).read()
+    wait_for(lambda: host.state()["notice"].startswith("Paused "), "a later song alone pauses")
+    notice = host.state()["notice"]
+    check(notice.endswith("(1989): Time Machine is at 1985, and nothing after it in Apple Music's queue is from then or before"),
+          "a 1989 song with nothing after it pauses, saying why: " + notice, failures)
     to_source(host, "local")
 
     # Spotify's queue can't be changed: a later song playing is skipped.
@@ -5499,34 +5520,88 @@ def time_machine_scenario(host, output, socket_path, failures):
     host.grab(output / "expanded-top100.png")
     host.call("expand", "false")
     host.settle(.5)
-    # The Mac slow to load them (ten seconds and more for a hundred): the
-    # chart stays, saying so, until they play.
+    # The Mac looks each song up on its own before it plays any (12-01: 99
+    # took past its 20 s limit, and nothing played): on Apple Music the song
+    # picked goes alone, the rest behind it in turns (appleSongsAtOnce, 2
+    # here). The chart stays, saying so, until the first plays (each play 3 s
+    # here), and Play (Space) meanwhile says so, rather than play the source
+    # it's leaving (12-01: a random local song).
+    host.call("setSetting", "appleSongsAtOnce", "2", "true")
+    host.settle(.3)
+    before = len(bridge_requests("/v1/play"))
+    local = host.state()["stateText"]
     fake_bridge_info(True, "slow")
     host.call("activate", 3, "open")
     host.settle(1)
     s = host.state()
     check(s["browse"] == "top100:Top 100 of 1985" and s["notice"] == "Starting the Top 100 of 1985 from Celebrated Summer on Apple Music…",
           "while the Mac loads the chart, it stays, saying so: " + s["notice"], failures)
+    host.call("press", "Space")
+    host.settle(.3)
+    s = host.state()
+    check(s["notice"] == "Still starting the Top 100 of 1985…" and s["stateText"] == local and not s["appleMode"],
+          "Play meanwhile says so, and leaves local music as it was: " + s["notice"] + " | " + s["stateText"], failures)
     wait_for(lambda: host.state()["appleMode"], "Apple Music plays the chart")
     fake_bridge_info(False, "slow")
-    play = bridge_requests("/v1/play")[-1][2]
-    check(play["mode"] == "play" and len(play["items"]) == 5 and play["start"] == 1 and all(i["kind"] == "song" for i in play["items"]),
-          "Enter on its second song plays the chart's songs on Apple Music, from that one: " + json.dumps(play), failures)
-    check(host.state()["browse"] == "" and host.state()["rows"][0].startswith("queue:"),
-          "once it plays, Apple Music's queue: " + ", ".join(host.state()["rows"][:2]), failures)
+    wait_for(lambda: sum(len(b["items"]) for _, _, b in bridge_requests("/v1/play")[before:]) == 4, "the rest of the chart added")
+    plays = [b for _, _, b in bridge_requests("/v1/play")[before:]]
+    check([b["mode"] for b in plays] == ["play", "add", "add"] and [len(b["items"]) for b in plays] == [1, 2, 1]
+          and plays[0]["start"] == 0 and all(i["kind"] == "song" for b in plays for i in b["items"]),
+          "Enter on its second song plays that one alone on Apple Music, then adds the rest behind it, 2 at a time: "
+          + json.dumps([(b["mode"], [i["id"] for i in b["items"]]) for b in plays]), failures)
+    picked = [i["id"] for b in plays for i in b["items"]]
+    wait_for(lambda: len([r for r in host.state()["rows"] if r.startswith("queue:")]) == 4, "the chart in Apple Music's queue")
+    check(host.state()["browse"] == "" and host.state()["rows"][:2] == ["queue:Celebrated Summer", "queue:Keep On Loving You"],
+          "once it plays, Apple Music's queue is the chart from that song on: " + ", ".join(host.state()["rows"][:4]), failures)
     # Its 1989 version of a 1985 hit is the year's all the same: it stays.
     host.settle(1.5)
     check("queue:See a Little Light" in host.state()["rows"],
           "the chart's songs stay in the queue, a later version too: " + ", ".join(host.state()["rows"]), failures)
     to_source(host, "local")
-    # Shuffle: the same songs, in an order of their own.
+    # Shuffle: the same songs, in an order of their own, the first alone.
     host.call("press", "T")
     wait_for(lambda: host.state()["browse"] == "top100:Top 100 of 1985" and "found on" in host.state()["subtitles"][0], "Top 100")
+    before = len(bridge_requests("/v1/play"))
     check(host.call("clickPanel", "levelButton:Shuffle") == "ok", "Shuffle can be clicked", failures)
     wait_for(lambda: host.state()["appleMode"], "Apple Music plays the chart, shuffled")
-    shuffled = bridge_requests("/v1/play")[-1][2]
-    check(sorted(i["id"] for i in shuffled["items"]) == sorted(i["id"] for i in play["items"]) and shuffled["start"] == 0,
-          "Shuffle the Top 100 plays the same songs from the first of its own order: " + json.dumps([i["id"] for i in shuffled["items"]]), failures)
+    wait_for(lambda: sum(len(b["items"]) for _, _, b in bridge_requests("/v1/play")[before:]) == 5, "all the chart, shuffled")
+    shuffled = [b for _, _, b in bridge_requests("/v1/play")[before:]]
+    ids = [i["id"] for b in shuffled for i in b["items"]]
+    check([b["mode"] for b in shuffled] == ["play", "add", "add"] and len(shuffled[0]["items"]) == 1 and shuffled[0]["start"] == 0
+          and len(set(ids)) == 5 and set(picked) < set(ids),
+          "Shuffle the Top 100 plays the same songs, the first of its own order alone, the rest behind it: " + json.dumps(ids), failures)
+    to_source(host, "local")
+    # The rest stops going in when something else plays: here each play
+    # takes 3 s, and an album is played while the chart's next turn is on
+    # its way.
+    host.call("press", "T")
+    wait_for(lambda: host.state()["browse"] == "top100:Top 100 of 1985" and "found on" in host.state()["subtitles"][0], "Top 100")
+    before = len(bridge_requests("/v1/play"))
+    fake_bridge_info(True, "slow")
+    check(host.call("clickPanel", "levelButton:Play") == "ok", "Play can be clicked", failures)
+    wait_for(lambda: host.state()["appleMode"], "Apple Music plays the chart")
+    wait_for(lambda: len(bridge_requests("/v1/play")) == before + 2, "the chart's next turn on its way")
+    host.call("press", "/")
+    host.call("typeKeys", "zen")
+    wait_for(lambda: host.state()["query"] == "zen" and not host.state()["searching"] and "album:Zen Arcade" in host.state()["rows"],
+             "Zen Arcade found")
+    host.call("activate", host.state()["rows"].index("album:Zen Arcade"), "play")
+    host.settle(7)
+    fake_bridge_info(False, "slow")
+    plays = [b for _, _, b in bridge_requests("/v1/play")[before:]]
+    check([b["mode"] for b in plays] == ["play", "add", "play"] and plays[2]["items"][0]["kind"] == "album",
+          "the chart still going in stops when an album is played: " + json.dumps([(b["mode"], len(b["items"])) for b in plays]), failures)
+    # A play the Mac gives up on (its 20 s limit, a 504) says the Mac's reason.
+    fake_bridge_info(True, "playfails")
+    host.call("press", "/")
+    host.call("typeKeys", "zen")
+    wait_for(lambda: host.state()["query"] == "zen" and not host.state()["searching"] and "album:Zen Arcade" in host.state()["rows"],
+             "Zen Arcade found again")
+    host.call("activate", host.state()["rows"].index("album:Zen Arcade"), "play")
+    wait_for(lambda: host.state()["notice"] == "Apple Music didn't answer.", "the Mac's reason")
+    fake_bridge_info(False, "playfails")
+    check(True, "a play the Mac gave up on says its reason: Apple Music didn't answer.", failures)
+    host.call("setSetting", "appleSongsAtOnce", "10", "true")
     to_source(host, "local")
     searches = len(bridge_requests("/v1/search"))
     charts_asked = len(chart_requests())

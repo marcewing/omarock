@@ -165,8 +165,16 @@ Panel {
   readonly property int historyDays: Math.max(1, Math.min(90, parseInt(root.setting("historyDays", 7), 10) || 7))
   readonly property int historyAfter: parseInt(root.setting("historyAfter", 0), 10) || 0
   property bool yearPickerOpen: false
-  // What's listed belongs to the year it was listed for.
-  onTimeYearChanged: root.clearSearch()
+  // What's listed belongs to the year it was listed for. A list still going
+  // into Apple Music's queue in turns (a Top 100) stops at another year: the
+  // queue keeps to the new one.
+  onTimeYearChanged: {
+    root.clearSearch()
+    if (root.timeYear > 0) {
+      apple.stopAdding()
+      spotify.stopAdding()
+    }
+  }
   // The years of the queue's songs (0 where there's none), for the year
   // picker's warning.
   readonly property var queueYears: root.bridgeMode ? root.bridge.queue.map(TimeMachine.yearOf)
@@ -685,7 +693,10 @@ Panel {
 
   function openFromHotkey() { root.open() }
 
-  function playPause() { root.player.playPause() }
+  function playPause() {
+    if (root.chartStarting) root.say("Still starting the " + root.chartStartingTitle + "…")
+    else root.player.playPause()
+  }
   function nextSong() { root.player.next() }
   function previousSong() { root.player.previous() }
 
@@ -1476,9 +1487,10 @@ Panel {
       return
     }
     // mpd keeps its song while another source plays: it waits on it paused.
-    client.removeAfterYear(year, root.source !== "local", function(count) {
+    client.removeAfterYear(year, root.source !== "local", function(count, skipped) {
       if (announce && count > 0) root.say("Time Machine: " + year + ". " + root.countText(count, "song")
         + " from after it came out of the queue")
+      else if (skipped) root.say("Skipped " + Mpd.songTitle(skipped) + " (" + Mpd.songYear(skipped) + "): Time Machine is at " + year)
     })
     if (root.bridgeMode) root.keepBridgeInYear(root.bridge, year, announce)
   }
@@ -1521,12 +1533,20 @@ Panel {
     going.sort(function(a, b) { return b - a }).forEach(function(index) { steps.push(["/v1/queue/remove", { index: index }]) })
     if (steps.length === 0) return
     root.bridgeKeeping = true
+    // Saying why, whenever the song playing is skipped or paused: on its
+    // own it looks as if the player broke (12-01: Apple Music "starts and
+    // immediately stops").
+    var first = steps[0][0]
+    var song = playing ? (playing.title || "") + " (" + TimeMachine.yearOf(playing) + ")" : ""
     function run(k) {
       if (k === steps.length) {
         root.bridgeKeeping = false
         if (announce && going.length > 0) root.say("Time Machine: " + year + ". " + root.countText(going.length, "song")
-          + " from after it came out of " + bridge.service + "'s queue")
-        else if (steps[0][0] === "/v1/pause") root.say("Nothing in " + bridge.service + "'s queue is from " + year + " or before")
+          + " from after it came out of " + bridge.service + "'s queue"
+          + (first === "/v1/pause" ? ", and nothing left is from then or before" : ""))
+        else if (first === "/v1/pause") root.say("Paused " + song + ": Time Machine is at " + year + ", and nothing after it in "
+          + bridge.service + "'s queue is from then or before")
+        else if (first === "/v1/queue/jump") root.say("Skipped " + song + ": Time Machine is at " + year)
         // What changed meanwhile (another device adding to the queue).
         root.recheckQueue()
         return
@@ -1610,9 +1630,13 @@ Panel {
 
   // Its rows play on the service the songs were found on, which then
   // becomes the source; a song plays the chart from there, and Shuffle
-  // plays it in an order of its own. The Mac can take ten seconds or more
-  // to load a hundred songs, so the chart stays, saying so, until they play.
+  // plays it in an order of its own. On Apple Music the song picked plays
+  // first, alone, and the rest goes in behind it (AppleClient.playList):
+  // the Mac looks each song up on its own. The chart stays, saying so,
+  // until it plays, and Play (Space) meanwhile says so too, rather than
+  // play the source it's leaving (12-01: a random local song).
   property bool chartStarting: false
+  property string chartStartingTitle: ""
   function activateTop100(entry, row, index, mode) {
     if (root.chartStarting) {
       root.say("Still starting the " + entry.title + "…")
@@ -1640,14 +1664,16 @@ Panel {
     var service = entry.service
     if (row.kind === "shuffletop") items = TimeMachine.shuffled(items, Math.random)
     var what = whole ? entry.title + (row.kind === "shuffletop" ? ", shuffled," : "") : "the " + entry.title + " from " + row.title
+    function failed(error) { root.say("The rest of the " + entry.title + " didn't go into the queue: " + error) }
     if (!play) {
-      bridge.playItems(whole ? items : [row.apple], "add", 0, function(data, error) { if (error !== "") root.say(error) })
+      bridge.addList(whole ? items : [row.apple], function(data, error) { if (error !== "") root.say(error) }, failed)
       root.say("Added " + (whole ? entry.title : row.title) + " to " + bridge.service + "'s queue")
       return
     }
     root.chartStarting = true
+    root.chartStartingTitle = entry.title
     root.say("Starting " + what + " on " + bridge.service + "…")
-    bridge.playItems(items, "play", whole ? 0 : row.position, function(data, error) {
+    bridge.playList(items, whole ? 0 : row.position, function(data, error) {
       root.chartStarting = false
       if (error !== "") {
         root.say(error)
@@ -1659,7 +1685,7 @@ Panel {
       }
       if (service !== "") root.setSource(service)
       root.say("Playing " + what + " on " + bridge.service)
-    })
+    }, failed)
   }
 
   // ---------- History (H): what's been played here (History.js) ----------
@@ -3054,10 +3080,15 @@ Panel {
     var bridge = root.browseBridge
     // From a lookup, it plays on that service, which then becomes the source.
     var switchTo = mode === "play" ? root.lookupService : ""
-    bridge.playItems(items, mode === "play" ? "play" : "add", start, function(data, error) {
+    // A playlist's songs from Time Machine's year can be many: on Apple
+    // Music they go in turns (AppleClient.playList).
+    function done(data, error) {
       if (error !== "") root.say(error)
       else if (switchTo !== "") root.setSource(switchTo)
-    })
+    }
+    function failed(error) { root.say("The rest of " + name + " didn't go into the queue: " + error) }
+    if (mode === "play") bridge.playList(items, start, done, failed)
+    else bridge.addList(items, done, failed)
     if (mode === "play") {
       root.clearSearch()
       root.leaveSearch()
@@ -4007,6 +4038,10 @@ Panel {
     // How far behind the stream mpd plays, until it has measured it (file
     // only: the harness's fakes aren't behind).
     assumedLag: Math.max(0, Number(root.setting("appleStreamLag", 1.9)) || 0)
+    // The Mac looks each catalog song up on its own before it plays a list
+    // of them (AppleClient.playList): a longer list goes in turns of this
+    // many. File only (the harness's chart is short).
+    songsAtOnce: Math.max(1, parseInt(root.setting("appleSongsAtOnce", 10), 10) || 10)
     onLastErrorChanged: if (root.appleMode && apple.lastError !== "") root.say(apple.lastError)
     onBridgeStatusChanged: if (root.appleMode) root.recheckQueue()
   }
@@ -5570,6 +5605,7 @@ Panel {
         foreground: root.foreground
         fontFamily: root.fontFamily
         onOpenAlbum: root.openPlaying("album")
+        onPlayPauseClicked: root.playPause()
         onOpenArtist: root.openPlaying("artist")
         onOpenTitle: root.lookUp("song")
         onOpenGenre: root.openPlaying("genre")
@@ -5720,6 +5756,7 @@ Panel {
         foreground: root.foreground
         fontFamily: root.fontFamily
         onOpenAlbum: root.openPlaying("album")
+        onPlayPauseClicked: root.playPause()
         onOpenArtist: root.openPlaying("artist")
         onOpenTitle: root.lookUp("song")
         onOpenGenre: root.openPlaying("genre")

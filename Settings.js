@@ -29,7 +29,9 @@
 // machine's: the harness sets it); `historyAfter`, a test's: a play counts
 // for History after that many seconds; `streamRetryFor` (300), how long
 // a live stream that lost its connection is played again before omarock
-// gives up; and the addresses the test
+// gives up; `appleSongsAtOnce` (10), how many songs of a long list go into
+// Apple Music's queue at a time, after the first (AppleClient.playList; the
+// harness sets 2); and the addresses the test
 // harness points at its fakes, `spotifyService`, `sxmService`, `radioBrowser`,
 // `chartSource` (Wikipedia, for Time Machine's charts) and `appleTokenFile`,
 // and `artServers`, the fakes whose art the covers may show from this

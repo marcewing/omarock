@@ -524,14 +524,20 @@ Item {
   // next one left rather than each later one in turn; keepCurrent keeps it
   // (another source plays, and mpd waits on it paused). Streams and songs
   // without a date stay. callback(how many went).
+  // callback(count, skipped): skipped is the song that was playing, when it
+  // went too (mpd goes on to the next), else null.
   function removeAfterYear(year, keepCurrent, callback) {
     root.send(Mpd.command("playlistsearch", [Mpd.afterYearFilter(year)]), function(lines, error) {
       var current = String(root.status.songId)
       var ids = error === "" ? Mpd.parseValues(lines, "id") : []
       var going = ids.filter(function(id) { return id !== current })
-      if (!keepCurrent && going.length < ids.length) going.push(current)
+      var skipped = null
+      if (!keepCurrent && going.length < ids.length) {
+        going.push(current)
+        skipped = root.currentSong
+      }
       going.forEach(function(id) { root.send(Mpd.command("deleteid", [id]), null, true) })
-      if (callback) callback(going.length)
+      if (callback) callback(going.length, skipped)
     })
   }
 

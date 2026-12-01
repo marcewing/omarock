@@ -51,6 +51,8 @@ Item {
   signal openTitle()
   signal libraryClicked()
   signal addToPlaylist()
+  // Play or pause: the panel decides (not while a Top 100 starts).
+  signal playPauseClicked()
 
   readonly property var song: mpd.currentSong || ({})
   readonly property var status: mpd.status
@@ -438,7 +440,7 @@ Item {
           iconSize: Style.font.display
           bordered: true
           tooltipText: root.status.state === "play" ? "Pause (Space)" : "Play (Space)"
-          onClicked: root.mpd.playPause()
+          onClicked: root.playPauseClicked()
         }
 
         TransportButton {
