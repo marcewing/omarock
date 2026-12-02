@@ -61,7 +61,7 @@ Rectangle {
       ["↑  ↓", "Move through the list (or j k). The pointer moves the cursor too; when it leaves the list, so does the cursor, and the keys act on what's playing"],
       ["PgUp  PgDn", "A page up or down the list (in the settings, the info card and these keys too)"],
       ["→  Enter", "Open an artist, album, genre or playlist (or l)"],
-      ["←  Esc  ⌫", "Go back a level (or h)"],
+      ["←  Esc  ⌫", "Go back a level (or h). After a play, ← or ⌫ in the queue goes back to where you played from"],
       ["Enter", "Play a song: from search it replaces the queue; in an album or playlist it plays from that song"],
       ["a", "Add it to the end of the queue"],
       ["x", "Remove a song from the queue"],

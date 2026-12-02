@@ -2555,6 +2555,55 @@ def keep_state_scenario(host, output, failures):
     wait_for(lambda: not host.state()["settingsOpen"], "settings closed")
     wait_for(lambda: not host.state()["expanded"], "back to compact, after a close and reopen too")
 
+    # A play goes to the queue; ← there goes back to where it was played
+    # from, after a close and reopen too (Marc, 12-01), then on to the results.
+    host.call("close")
+    host.call("open")
+    wait_for(lambda: host.state()["opened"], "open")
+    host.call("press", "/")
+    host.call("typeKeys", "nachtzug")
+    wait_for(lambda: host.state()["query"] == "nachtzug" and not host.state()["searching"], "search nachtzug")
+    host.call("press", "Down")
+    cursor_to(host, "album:Nachtzug", failures)
+    album_at = host.state()["cursor"]
+    host.call("press", "Right")
+    wait_for(lambda: host.state()["browse"] == "album:Nachtzug" and not host.state()["browseLoading"], "the album")
+    cursor_to(host, "track:Café Noir", failures)
+    played_at = host.state()["cursor"]
+    host.call("press", "Return")
+    wait_for(lambda: host.state()["browse"] == "" and host.state()["query"] == "", "Enter plays, and the queue shows")
+    keys = host.state()["keysHere"]
+    check("← Back to Nachtzug, where you played from" in keys, "the keys offer ← back: " + json.dumps(keys), failures)
+    reopen()
+    host.call("press", "Left")
+    wait_for(lambda: host.state()["browse"] == "album:Nachtzug", "← goes back to the album")
+    s = host.state()
+    check(s["query"] == "nachtzug" and s["cursor"] == played_at and not s["browseLoading"],
+          f"the album as it was, under the search, the cursor on the song played: {s['query']!r}, row {s['cursor']} (was {played_at})", failures)
+    host.call("press", "Left")
+    wait_for(lambda: host.state()["browse"] == "", "← again: the results")
+    s = host.state()
+    check(s["query"] == "nachtzug" and s["cursor"] == album_at, f"the results, the cursor on the album: row {s['cursor']}", failures)
+    # Once back, it's done; and clearing the search forgets it.
+    host.call("press", "Right")
+    wait_for(lambda: host.state()["browse"] == "album:Nachtzug" and not host.state()["browseLoading"], "the album again")
+    cursor_to(host, "track:Schnee", failures)
+    host.call("press", "Return")
+    wait_for(lambda: host.state()["browse"] == "" and host.state()["query"] == "", "played again")
+    host.call("press", "/")
+    host.call("typeKeys", "x")
+    wait_for(lambda: host.state()["query"] == "x" and not host.state()["searching"], "a new search")
+    host.call("press", "Escape")
+    wait_for(lambda: host.state()["query"] == "", "Esc clears it")
+    host.call("press", "Escape")
+    host.settle(.2)
+    host.call("press", "Left")
+    host.settle(.3)
+    s = host.state()
+    check(s["browse"] == "" and s["query"] == "" and not any(k.startswith("← ") for k in s["keysHere"]),
+          "after a new search, ← in the queue goes nowhere: " + json.dumps([s["browse"], s["query"], s["keysHere"]]), failures)
+    wait_for(lambda: host.state()["notice"] == "", "the notice gone", timeout=8)
+
     # The harness's own close starts the next scenario fresh.
     host.call("close")
     host.call("open")

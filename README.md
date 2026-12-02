@@ -334,8 +334,10 @@ stay until you remove them too.
   one of your playlists. ↑ from the first song puts the cursor on them, where
   Enter, `a` and `A` do the same. On a row, ▶ plays it at once, replacing the
   queue, and `a` or + adds it to the end. Enter on a song in an album or playlist
-  plays it from that song. In the expanded panel, the left column holds the
-  results, and the right one previews what → would open.
+  plays it from that song. Playing takes you to the queue; ← there takes you
+  back to where you played from (the album, and the search under it), until you
+  search again or open something else. In the expanded panel, the left column
+  holds the results, and the right one previews what → would open.
 - **What's playing:** click the artist's name to open the artist, the album
   line or the cover to open the album, on the song playing, or the genre to open
   it (`O`, `o` and `g` do the same). ← goes back to the queue. On Apple Music, a

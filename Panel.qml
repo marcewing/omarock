@@ -649,13 +649,14 @@ Panel {
           row.favorite ? "Take it out of your favorites" : "Add it to your favorites"), info, steps]
         : root.playingFavoriteHint().concat(
           [hint("/", root.sxmMode ? "find a channel" : "find a station", root.sxmMode ? "Search the channels" : "Search for a station"), steps])
-      return parts.concat(root.cursorActive && row ? [] : time, source, [hint("H", "history", "What you've played here")], [keys])
+      return parts.concat(root.returnHint(), root.cursorActive && row ? [] : time, source, [hint("H", "history", "What you've played here")], [keys])
     }
     if (!root.searchMode && !root.browsing) {
       if (!root.cursorActive || !row)
-        return [hint("/", "search", "Search", true), hint("P", "playlists", "Your playlists")]
-          .concat(time, source, [hint("H", "history", "What you've played here"), keys])
-      parts = [hint("Enter", "play", "Play from this song", true), hint("A", "add to playlist", "Add the song to a playlist")]
+        return [hint("/", "search", "Search", true)].concat(root.returnHint(), [hint("P", "playlists", "Your playlists")],
+          time, source, [hint("H", "history", "What you've played here"), keys])
+      parts = [hint("Enter", "play", "Play from this song", true)].concat(root.returnHint(),
+        [hint("A", "add to playlist", "Add the song to a playlist")])
       if (!root.bridgeMode || root.bridge.canRemove) parts.push(hint("x", "remove", "Take the song out of the queue"))
       parts.push(info)
       if (library !== "") parts.push(hint("L", library))
@@ -673,6 +674,13 @@ Panel {
     if (library !== "") parts.push(hint("L", library))
     parts.push(root.browsing ? hint("←", "back", "Back a level", true) : hint("Esc", "clear", "Clear the search", true), keys)
     return parts
+  }
+
+  // ← in the queue or station list, after a play from search or a level.
+  function returnHint() {
+    if (!root.canReturn) return []
+    var title = root.playedFrom.title
+    return [Hints.hint("←", "back", "Back to " + title + ", where you played from", true)]
   }
 
   // The keys page's RIGHT NOW: the same keys, ? aside (it's open).
@@ -1183,6 +1191,7 @@ Panel {
   }
 
   function clearSearch() {
+    root.playedFrom = null
     root.resetBrowse()
     root.clearPreview()
     root.lookupService = ""
@@ -1200,6 +1209,7 @@ Panel {
   function setQuery(text) {
     if (text === root.query) return
     if (root.browsing) root.resetBrowse()
+    if (text.trim() !== "") root.playedFrom = null
     root.query = text
     root.cursorActive = false
     root.cursorIndex = 0
@@ -1679,10 +1689,7 @@ Panel {
         root.say(error)
         return
       }
-      if (root.browseTop === entry) {
-        root.clearSearch()
-        root.leaveSearch()
-      }
+      if (root.browseTop === entry) root.showQueue()
       if (service !== "") root.setSource(service)
       root.say("Playing " + what + " on " + bridge.service)
     }, failed)
@@ -1791,8 +1798,7 @@ Panel {
       }
       if (root.source === "local") {
         client.queueFiles([e.file], "play")
-        root.clearSearch()
-        root.leaveSearch()
+        root.showQueue()
       } else {
         // Once the switch has happened (it puts back what local music was
         // playing): onSourceChanged.
@@ -2330,8 +2336,64 @@ Panel {
     root.loadBrowse(entry)
   }
 
+  // A play goes to the queue (or the station list). ← or Backspace there
+  // goes back to where it was played from, as it was: the album, the
+  // search results under it, the cursor on what played. Anything else that
+  // clears the view forgets it, as does a new search or another source.
+  property var playedFrom: null
+  readonly property bool canReturn: root.playedFrom !== null && root.playedFrom.source === root.source
+    && !root.searchMode && !root.browsing
+
+  function showQueue() {
+    var from = !root.searchMode && !root.browsing ? null : {
+      source: root.source,
+      title: root.browsing ? root.browseTop.title : "the results",
+      query: root.query,
+      resultRows: root.resultRows,
+      lookupService: root.lookupService,
+      lookupFocus: root.lookupFocus,
+      lookupLive: root.lookupLive,
+      browseRoot: root.browseRoot,
+      browseStack: root.browseStack,
+      browseRows: root.browseRows,
+      browseInfo: root.browseInfo,
+      cursorActive: root.cursorActive,
+      cursorIndex: root.cursorIndex
+    }
+    root.clearSearch()
+    root.leaveSearch()
+    root.playedFrom = from
+  }
+
+  function returnToPlayedFrom() {
+    var from = root.playedFrom
+    root.playedFrom = null
+    if (!from || from.source !== root.source || from.browseStack.some(function(entry) { return root.stale(entry) })) return
+    root.clearPreview()
+    root.searchSequence++
+    root.browseSequence++
+    root.lookupService = from.lookupService
+    root.lookupFocus = from.lookupFocus
+    root.lookupLive = from.lookupLive
+    // The query first, so the box's text, set next, starts no search.
+    root.query = from.query
+    root.resultRows = from.resultRows
+    root.searching = false
+    if (root.searchField) root.searchField.text = from.query
+    root.browseRoot = from.browseRoot
+    root.browseStack = from.browseStack
+    root.browseRows = from.browseRows
+    root.browseInfo = from.browseInfo
+    root.browseLoading = false
+    root.cursorActive = from.cursorActive && root.rows.length > 0
+    root.cursorIndex = Math.max(0, Math.min(from.cursorIndex, root.rows.length - 1))
+  }
+
   function goBack() {
-    if (!root.browsing) return
+    if (!root.browsing) {
+      if (!root.searchMode) root.returnToPlayedFrom()
+      return
+    }
     var left = root.browseTop
     var stack = root.browseStack.slice(0, -1)
     var top = stack.length > 0 ? stack[stack.length - 1] : null
@@ -3029,8 +3091,7 @@ Panel {
       client.playResult(row, mode)
     }
     if (mode === "play") {
-      root.clearSearch()
-      root.leaveSearch()
+      root.showQueue()
       root.say("Playing " + name + (row.kind === "genre" || row.kind === "shuffleall" ? ", shuffled" : ""))
     } else {
       root.say("Added " + name + " to the queue")
@@ -3090,8 +3151,7 @@ Panel {
     if (mode === "play") bridge.playList(items, start, done, failed)
     else bridge.addList(items, done, failed)
     if (mode === "play") {
-      root.clearSearch()
-      root.leaveSearch()
+      root.showQueue()
       root.say("Playing " + name + (switchTo !== "" ? " on " + bridge.service : ""))
     } else {
       root.say("Added " + name + " to " + (root.lookupService !== "" ? bridge.service + "'s queue" : "the queue"))
@@ -3117,10 +3177,7 @@ Panel {
         root.say(error)
         return
       }
-      if (root.browseTop === entry) {
-        root.clearSearch()
-        root.leaveSearch()
-      }
+      if (root.browseTop === entry) root.showQueue()
       root.say("Playing " + what + ", shuffled")
     })
   }
@@ -3188,7 +3245,7 @@ Panel {
       root.cursorIndex = index
       return
     }
-    root.clearSearch()
+    root.showQueue()
     var at = root.queueRows.findIndex(matches)
     if (at < 0) return
     root.cursorActive = true
