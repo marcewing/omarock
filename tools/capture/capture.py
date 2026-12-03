@@ -4457,6 +4457,10 @@ def apple_recent_scenario(host, output, socket_path, failures):
     playlists; the smart playlist isn't listed, in Playlists or in search."""
     url = f"http://127.0.0.1:{BRIDGE['port']}"
     BRIDGE["config"].write_text(json.dumps({"bridge": url, "stream": url + "/omarock.ogg"}))
+    # Picking a year below takes the queue's later songs out of it, as it
+    # should: they're put back at the end, for the scenarios after this one.
+    queue_before = mpd_files(socket_path)
+    was = mpd_state(socket_path)
     host.call("open")
     wait_for(lambda: host.state()["appleConfigured"], "apple.json read")
     to_source(host, "apple")
@@ -4543,6 +4547,11 @@ def apple_recent_scenario(host, output, socket_path, failures):
     to_source(host, "local")
     host.call("close")
     BRIDGE["config"].unlink()
+    if mpd_files(socket_path) != queue_before:
+        state, song = was.get("state"), was.get("song", "0")
+        mpd_client(socket_path, "clear", *['add "%s"' % f for f in queue_before],
+                   *(["play " + song] if state in ("play", "pause") else []), *(["pause 1"] if state == "pause" else []))
+        wait_for(lambda: mpd_files(socket_path) == queue_before, "the queue as it was")
 
 
 def list_tuning_scenario(host, failures):
