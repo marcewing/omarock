@@ -453,7 +453,8 @@ stay until you remove them too.
   genres from Spotify; other people's playlists play, but their songs aren't
   listed; and songs can't be taken out of Spotify's queue.
 - **Apple Music:** search your library, then the catalog; browse artists,
-  albums and genres; the Mac's queue, **P** for your playlists, **A** to add to
+  albums and genres; the Mac's queue, **P** for your playlists (Recently Added,
+  your albums with the newest first, and Favorite Songs head them), **A** to add to
   them. An artist is one page, wherever you open it: their top songs, your
   albums, then the rest of the catalog's (albums, singles and EPs, appears on).
   An album you have only some songs of is in both lists, saying how many you have. The Mac plays the music, and its sound comes over the network as a

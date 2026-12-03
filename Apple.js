@@ -232,7 +232,9 @@ function searchRows(results, genres, service) {
   function add(items, section, make) {
     items.forEach(function(item, i) { rows.push(make(item, i === 0 ? section : "")) })
   }
-  add(library.playlists || [], "YOUR PLAYLISTS", playlistRow)
+  add(library.playlists || [], "YOUR PLAYLISTS", function(playlist, section) {
+    return service === "Apple Music" && isMusicRecent(playlist) ? recentRow(section) : playlistRow(playlist, section)
+  })
   add(library.genres || [], "YOUR GENRES", genreRow)
   add(library.artists || [], "YOUR ARTISTS", artistRow)
   add(library.albums || [], "YOUR ALBUMS", function(a, s) { return albumRow(a, s) })
@@ -457,13 +459,50 @@ function playlistView(playlist, tracks, note) {
     emptyText: "This playlist is empty. Find a song, album or artist and press A to add it." } }
 }
 
-// Your Apple Music playlists: Save the queue as one, then the playlists by name.
+// Recently Added: your library's albums, the one added to last first, as
+// Music on the Mac shows them (GET /library/recent). Apple Music only. It
+// stands in for Music's smart playlist of that name, whose songs come in no
+// order.
+var RECENT = "Recently Added"
+
+function recentRow(section) {
+  return { kind: "recentlist", section: section || "", lead: "󰎔", title: RECENT, name: RECENT,
+    subtitle: "Your albums, the newest first", apple: { kind: "recent", id: "", source: "library" }, noQueue: true }
+}
+
+function isMusicRecent(playlist) {
+  return playlist.source === "library" && playlist.canEdit === false && playlist.name === RECENT
+}
+
+// Music's Favorite Songs (once Loved Songs).
+function isFavorites(playlist) {
+  return playlist.source === "library" && playlist.name === "Favorite Songs"
+}
+
+function recentView(albums) {
+  return { rows: albums.map(function(album) { return albumRow(album, "") }), info: {
+    title: RECENT, subtitle: join(["Your library", albums.length > 0 ? countText(albums.length, "album") + ", the newest first" : ""]),
+    emptyText: "Nothing has been added to your library yet." } }
+}
+
+// Your Apple Music playlists: Save the queue as one, then the playlists by
+// name; Apple Music's start with Recently Added and Favorite Songs.
 function playlistsView(playlists, queueLength, service) {
   service = service || "Apple Music"
+  var apple = service === "Apple Music"
   var rows = [{ kind: "savequeue", lead: "󰆓", title: "Save the queue as a playlist",
     subtitle: queueLength > 0 ? countText(queueLength, "song") + " in the queue" : "The queue is empty" }]
-  var sorted = playlists.slice().sort(function(a, b) { return nameOf(a).toLowerCase() < nameOf(b).toLowerCase() ? -1 : 1 })
-  sorted.forEach(function(playlist, i) { rows.push(playlistRow(playlist, i === 0 ? "YOUR PLAYLISTS" : "")) })
+  var shown = apple ? playlists.filter(function(playlist) { return !isMusicRecent(playlist) }) : playlists
+  var sorted = shown.slice().sort(function(a, b) {
+    if (apple && isFavorites(a) !== isFavorites(b)) return isFavorites(a) ? -1 : 1
+    return nameOf(a).toLowerCase() < nameOf(b).toLowerCase() ? -1 : 1
+  })
+  if (apple) rows.push(recentRow("YOUR PLAYLISTS"))
+  sorted.forEach(function(playlist, i) {
+    var row = playlistRow(playlist, i === 0 && !apple ? "YOUR PLAYLISTS" : "")
+    if (apple && isFavorites(playlist)) row.lead = "󰓎"
+    rows.push(row)
+  })
   if (playlists.length === 0)
     rows.push({ kind: "note", lead: "󰋼", title: "No " + service + " playlists yet",
       subtitle: "Press A on a song, album or artist to start one" })
@@ -611,6 +650,7 @@ if (typeof module !== "undefined") {
     mergedArtistView: mergedArtistView,
     playlistView: playlistView,
     playlistsView: playlistsView,
+    recentView: recentView,
     genreView: genreView,
     libraryGenreArtists: libraryGenreArtists,
     libraryGenreView: libraryGenreView,

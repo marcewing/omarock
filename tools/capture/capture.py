@@ -317,6 +317,7 @@ def scenarios(host, output, socket_path, command_log, failures):
     reconnect_scenario(host, socket_path, failures)
     outages_scenario(host, socket_path, failures)
     apple_genres_scenario(host, output, socket_path, failures)
+    apple_recent_scenario(host, output, socket_path, failures)
     apple_network_scenario(host, output, socket_path, failures)
     time_machine_scenario(host, output, socket_path, failures)
     guarded_fields_scenario(host, output, failures)
@@ -689,9 +690,10 @@ def apple_scenario(host, output, socket_path, failures):
     host.call("press", "P")
     wait_for(lambda: browsed(host, "playlists:Apple Music playlists"), "Apple playlists")
     s = host.state()
-    check(s["rows"] == ["savequeue:Save the queue as a playlist", "historylist:History", "playlist:PunkRock", "playlist:Road Songs"],
+    check(s["rows"] == ["savequeue:Save the queue as a playlist", "historylist:History", "recentlist:Recently Added",
+                        "playlist:Favorite Songs", "playlist:PunkRock", "playlist:Road Songs"],
           "P lists your Apple Music playlists: " + ", ".join(s["rows"]), failures)
-    host.call("press", "Right")
+    host.call("activate", s["rows"].index("playlist:PunkRock"), "open")
     wait_for(lambda: browsed(host, "playlist:PunkRock"), "PunkRock")
     s = host.state()
     check(len(s["rows"]) == 5, "PunkRock: Play, then 4 songs", failures)
@@ -4447,6 +4449,102 @@ def apple_genres_scenario(host, output, socket_path, failures):
     BRIDGE["config"].unlink()
 
 
+def apple_recent_scenario(host, output, socket_path, failures):
+    """Marc, 12-03: Apple Music's Recently Added (Music's smart playlist)
+    listed its songs in no order, while Music on the Mac shows the albums
+    added last first. Now Recently Added is the library's albums, newest
+    first (GET /library/recent), and it and Favorite Songs head the
+    playlists; the smart playlist isn't listed, in Playlists or in search."""
+    url = f"http://127.0.0.1:{BRIDGE['port']}"
+    BRIDGE["config"].write_text(json.dumps({"bridge": url, "stream": url + "/omarock.ogg"}))
+    host.call("open")
+    wait_for(lambda: host.state()["appleConfigured"], "apple.json read")
+    to_source(host, "apple")
+    wait_for(lambda: host.state()["appleReady"], "Apple Music")
+
+    host.call("press", "P")
+    wait_for(lambda: browsed(host, "playlists:Apple Music playlists"), "Apple playlists")
+    host.settle(.3)
+    s = host.state()
+    check(s["rows"] == ["savequeue:Save the queue as a playlist", "historylist:History", "recentlist:Recently Added",
+                        "playlist:Favorite Songs", "playlist:PunkRock", "playlist:Road Songs"]
+          and s["sections"][2] == "YOUR PLAYLISTS" and s["subtitles"][2] == "Your albums, the newest first",
+          "Recently Added, then Favorite Songs, head the playlists; Music's smart playlist isn't listed: "
+          + ", ".join(s["rows"]) + " | " + str(s["sections"][2:4]), failures)
+
+    # → opens it: the albums, the one added last first.
+    asked = len(bridge_requests("/v1/library/recent"))
+    cursor_to(host, "recentlist:Recently Added", failures)
+    host.call("press", "Right")
+    wait_for(lambda: browsed(host, "recentlist:Recently Added"), "Recently Added")
+    s = host.state()
+    check(s["rows"] == ["album:Copper Blue", "album:Hi Infidelity", "album:Zen Arcade", "album:Workbook"]
+          and s["subtitles"][0] == "Sugar · 1992 · 2 songs"
+          and s["browseInfo"].get("subtitle") == "Your library · 4 albums, the newest first",
+          "it lists your albums, the newest first: " + ", ".join(s["rows"]) + " | " + str(s["subtitles"][:1])
+          + " | " + str(s["browseInfo"].get("subtitle")), failures)
+    check(len(bridge_requests("/v1/library/recent")) > asked, "from the bridge's /v1/library/recent", failures)
+    host.grab(output / "compact-apple-recently-added.png")
+    host.call("activate", 0, "open")
+    wait_for(lambda: browsed(host, "album:Copper Blue"), "Copper Blue")
+    check("track:The Act We Act" in host.state()["rows"], "an album opens as usual: " + str(host.state()["rows"]), failures)
+    host.call("back")
+    wait_for(lambda: browsed(host, "recentlist:Recently Added"), "back to Recently Added")
+
+    # It isn't a list of songs: a, A and Enter don't queue it.
+    plays = len(bridge_requests("/v1/play"))
+    host.call("back")
+    wait_for(lambda: browsed(host, "playlists:Apple Music playlists"), "back to the playlists")
+    cursor_to(host, "recentlist:Recently Added", failures)
+    host.call("press", "a")
+    host.call("press", "A")
+    host.settle(.5)
+    s = host.state()
+    check(len(bridge_requests("/v1/play")) == plays and not s["pickerOpen"],
+          "a and A leave Recently Added alone: " + str(s["pickerOpen"]), failures)
+
+    # Search finds the same Recently Added, not the smart playlist.
+    host.call("type", "recently")
+    wait_for(lambda: host.state()["query"] == "recently" and not host.state()["searching"], "search recently")
+    host.settle(.3)
+    rows = host.state()["rows"]
+    check("recentlist:Recently Added" in rows and "playlist:Recently Added" not in rows,
+          "search lists Recently Added as albums too: " + ", ".join(rows), failures)
+    host.call("type", "")
+
+    # Time Machine on 1986: only the albums from then or before. (Not
+    # 1985: picking a year looks its chart up, which time-machine counts.)
+    host.call("setSetting", "timeMachine", "true", "true")
+    wait_for(lambda: host.state()["timeMachine"]["chip"] == "OFF", "the chip")
+    host.call("press", "t")
+    wait_for(lambda: host.state()["timeMachine"]["picker"]["open"], "the year picker")
+    host.settle(.3)
+    host.call("typeKeys", "1986")
+    wait_for(lambda: host.state()["timeMachine"]["picker"]["valid"], "1986 typed")
+    host.call("press", "Return")
+    wait_for(lambda: host.state()["timeMachine"]["year"] == 1986, "1986 picked")
+    host.call("press", "P")
+    wait_for(lambda: browsed(host, "playlists:Apple Music playlists"), "Apple playlists")
+    host.call("activate", host.state()["rows"].index("recentlist:Recently Added"), "open")
+    wait_for(lambda: browsed(host, "recentlist:Recently Added"), "Recently Added in 1986")
+    s = host.state()
+    check(s["rows"] == ["album:Hi Infidelity", "album:Zen Arcade"],
+          "with 1986, only the albums from then or before: " + ", ".join(s["rows"]), failures)
+    host.call("press", "t")
+    wait_for(lambda: host.state()["timeMachine"]["picker"]["open"], "the year picker")
+    host.settle(.3)
+    host.call("typeKeys", "off")
+    host.call("press", "Return")
+    wait_for(lambda: host.state()["timeMachine"]["year"] == 0, "Time Machine off")
+    host.call("setSetting", "timeMachine", "false", "true")
+
+    host.call("back")
+    host.call("back")
+    to_source(host, "local")
+    host.call("close")
+    BRIDGE["config"].unlink()
+
+
 def list_tuning_scenario(host, failures):
     """Tuning a station or channel from the list used to jump the list back
     to the start; it should stay where it is, with the new one selected. For
@@ -7631,6 +7729,7 @@ def main():
                             elif name == "outages": outages_scenario(host, socket_path, failures)
                             elif name == "bounded": bounded_scenario(host, failures)
                             elif name == "apple-genres": apple_genres_scenario(host, output, socket_path, failures)
+                            elif name == "apple-recent": apple_recent_scenario(host, output, socket_path, failures)
                             elif name == "apple-network": apple_network_scenario(host, output, socket_path, failures)
                             elif name == "list-tuning": list_tuning_scenario(host, failures)
                             elif name == "scrolling": scrolling_scenario(host, output, socket_path, failures)

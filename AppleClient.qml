@@ -800,6 +800,11 @@ Item {
     })
   }
 
+  // Recently Added: the library's albums, the one added to last first.
+  function recentAlbums(callback) {
+    root.get("/v1/library/recent?limit=100", callback)
+  }
+
   // Playlists: items are expanded to songs by the bridge.
   function addToPlaylist(id, items, callback) {
     root.request("POST", "/v1/library/playlists/" + encodeURIComponent(id) + "/tracks", { items: items },

@@ -269,6 +269,13 @@ class Bridge:
             "p-2": {"kind": "playlist", "id": "p-2", "source": "library", "name": "Road Songs", "curator": "You",
                     "canEdit": True, "lastModified": "2026-10-18T09:00:00Z", "songs": ["c-so-9"]},
         }
+        if not self.spotify:
+            # Music's own: Favorite Songs, and the smart playlist Recently
+            # Added, which the panel's own Recently Added stands in for.
+            self.playlists["p-fav"] = {"kind": "playlist", "id": "p-fav", "source": "library", "name": "Favorite Songs",
+                                       "canEdit": False, "songs": ["c-so-5", "c-so-8"]}
+            self.playlists["p-new"] = {"kind": "playlist", "id": "p-new", "source": "library", "name": "Recently Added",
+                                       "canEdit": False, "songs": ["c-so-8", "c-so-1"]}
         self.catalog_playlists = {
             "c-pl-1": {"kind": "playlist", "id": "c-pl-1", "source": "catalog", "name": "Punk Essentials",
                        "curator": "Apple Music Punk", "description": "The canon.", "artwork": art("222222"),
@@ -839,6 +846,11 @@ class Handler(BaseHTTPRequestHandler):
                     return b.playlist_view(parts[1], parts[2])
                 if path == "library/playlists":
                     return sorted((b.playlist("library", p)[0] for p in b.playlists), key=lambda p: p["name"].lower())
+                if path == "library/recent":
+                    # The library's albums, the one added to last first.
+                    if b.spotify: raise NoEndpoint()
+                    order = ["l-al-6", "l-al-5", "l-al-1", "l-al-3"]
+                    return [b.album("library", aid)[0] for aid in order]
                 if path == "genres": return [] if b.spotify else GENRES
                 if parts[:2] == ["genres", "library"]:
                     if not b.genres_route: raise NoEndpoint()

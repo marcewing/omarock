@@ -316,3 +316,45 @@ test("mpd gets the stream by the address the Mac's .local name was checked to le
   assert.equal(Apple.streamAt("http://100.64.0.10:8000/omarock.ogg", "", ""), "http://100.64.0.10:8000/omarock.ogg")
   assert.ok(Apple.isStream(Apple.streamAt(url, "studio-mac.local", "198.51.100.8"), url), "still the same stream")
 })
+
+test("Apple Music's playlists start with Recently Added (albums) and Favorite Songs", () => {
+  const lists = [
+    { kind: "playlist", id: "p1", source: "library", name: "Zebra", canEdit: true },
+    { kind: "playlist", id: "p2", source: "library", name: "Recently Added", canEdit: false, trackCount: 80 },
+    { kind: "playlist", id: "p3", source: "library", name: "Favorite Songs", canEdit: false },
+    { kind: "playlist", id: "p4", source: "library", name: "Apples", canEdit: true },
+  ]
+  const view = Apple.playlistsView(lists, 0, "Apple Music")
+  assert.deepEqual(view.rows.map(r => r.kind + ":" + r.title),
+    ["savequeue:Save the queue as a playlist", "recentlist:Recently Added", "playlist:Favorite Songs", "playlist:Apples", "playlist:Zebra"])
+  assert.deepEqual(view.rows.map(r => r.section || ""), ["", "YOUR PLAYLISTS", "", "", ""])
+  assert.deepEqual(view.rows[1].apple, { kind: "recent", id: "", source: "library" })
+  assert.equal(view.rows[1].noQueue, true)
+  // A Recently Added you made yourself (one you can edit) stays a playlist.
+  const own = Apple.playlistsView([{ kind: "playlist", id: "p5", source: "library", name: "Recently Added", canEdit: true }], 0)
+  assert.deepEqual(own.rows.map(r => r.kind), ["savequeue", "recentlist", "playlist"])
+  // Spotify's are by name alone.
+  const spotify = Apple.playlistsView(lists, 0, "Spotify")
+  assert.deepEqual(spotify.rows.slice(1).map(r => r.title), ["Apples", "Favorite Songs", "Recently Added", "Zebra"])
+  assert.equal(spotify.rows[1].section, "YOUR PLAYLISTS")
+})
+
+test("Recently Added lists the albums as the bridge gives them, newest first", () => {
+  const view = Apple.recentView([
+    { kind: "album", id: "a1", source: "library", title: "A Chanticleer Christmas", artist: "Chanticleer", year: 2010, trackCount: 15 },
+    { kind: "album", id: "a2", source: "library", title: "Wicked", artist: "Kristin Chenoweth", year: 2003, trackCount: 1 },
+  ])
+  assert.deepEqual(view.rows.map(r => r.kind + ":" + r.title), ["album:A Chanticleer Christmas", "album:Wicked"])
+  assert.equal(view.rows[0].subtitle, "Chanticleer · 2010 · 15 songs")
+  assert.equal(view.info.subtitle, "Your library · 2 albums, the newest first")
+  assert.equal(Apple.recentView([]).info.subtitle, "Your library")
+})
+
+test("search finds Music's Recently Added as the albums", () => {
+  const rows = Apple.searchRows({ library: { playlists: [
+    { kind: "playlist", id: "p2", source: "library", name: "Recently Added", canEdit: false }] } }, [])
+  assert.deepEqual(rows.map(r => r.kind + ":" + r.section), ["recentlist:YOUR PLAYLISTS"])
+  const spotify = Apple.searchRows({ library: { playlists: [
+    { kind: "playlist", id: "p2", source: "library", name: "Recently Added", canEdit: false }] } }, [], "Spotify")
+  assert.deepEqual(spotify.map(r => r.kind), ["playlist"])
+})

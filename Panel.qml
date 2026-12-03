@@ -1303,13 +1303,14 @@ Panel {
   // Esc or Backspace goes back to where it was opened from.
   function opens(kind) {
     return kind === "artist" || kind === "album" || kind === "genre" || kind === "compilations" || kind === "playlist"
-      || kind === "historylist"
+      || kind === "historylist" || kind === "recentlist"
   }
 
   // Rows that play and add to the queue (▶, +, a). A genre's compilations
   // only open; Save the queue and notes do nothing else.
   function queues(kind) {
     return kind !== "" && kind !== "queue" && kind !== "compilations" && kind !== "savequeue" && kind !== "note"
+      && kind !== "recentlist"
   }
 
   // The same for a row: an Apple Music genre only opens (to its charts).
@@ -2542,6 +2543,14 @@ Panel {
       bridge.refreshPlaylists(shown(function(data) {
         var view = Apple.playlistsView(data, bridge.status.queueLength, bridge.service)
         view.rows = root.withHistoryRow(view.rows)
+        return view
+      }))
+    } else if (ref.kind === "recent") {
+      bridge.recentAlbums(shown(function(data) {
+        var albums = (data || []).filter(function(album) { return TimeMachine.inYear(album, year) })
+        var view = Apple.recentView(albums)
+        if (albums.length === 0 && (data || []).length > 0)
+          view.info.emptyText = "None of them are from " + year + " or before (Time Machine)."
         return view
       }))
     } else if (ref.kind === "album") {

@@ -152,7 +152,7 @@ All paths start with `/v1`.
 | `GET /library/playlists` | `[Playlist]`, by name. |
 | `GET /library/albums?offset=0&limit=100` | `{ "items": [Album], "total": 812 }`, by artist then year. |
 | `GET /library/artists?offset=0&limit=100` | `{ "items": [Artist], "total": 403 }`, by name. |
-| `GET /library/recent?limit=25` | Recently added albums and playlists. |
+| `GET /library/recent?limit=25` | `[Album]`: the library's albums, the one a song was added to last first (at most 100). ITLib has no date for playlists, so none are listed. |
 | `GET /genres` | The catalog's top-level genres: `[{ "id": "20", "name": "Alternative" }]`. |
 | `GET /genres/{id}?limit=25` | `{ "genre": …, "albums": [Album], "songs": [Song] }` (Apple's charts for the genre). |
 | `GET /genres/library/{id}` | One of the library's genres (`id` percent-encoded): `{ "genre": Genre, "albums": [Album], "songs": [{ "id", "year", "duration" }] }`. See **Your library's genres**. 404 for a genre no library song has. |
