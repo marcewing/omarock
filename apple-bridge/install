@@ -587,18 +587,18 @@ step_network() {
     fi
   fi
 
-  # The application firewall, if it's on, must let both take connections: Icecast, from
-  # Homebrew, isn't signed, so macOS won't let it through by itself.
+  # The application firewall, if it's on, must let the bridge take connections: on 8710,
+  # and on 8000 for the stream, which it relays from 0.15.0 (its Icecast is on 127.0.0.1).
   [[ $($firewall --getglobalstate 2>/dev/null) == *enabled* ]] || { ok "the firewall is off, so nothing blocks the bridge"; return; }
   if [[ $($firewall --getblockall 2>/dev/null) == *enabled* ]]; then
     bad "the firewall blocks all incoming connections, so your Omarchy machine can't reach the bridge"
     explain "Switch off \"Block all incoming connections\" in System Settings, Network, Firewall, Options, then run ./install again."
     return
   fi
-  local ice=${commands[icecast]:A} need=() p
-  for p in $app $ice; do firewall_lists $p && ! firewall_blocks $p || need+=($p); done
+  local need=() p
+  for p in $app; do firewall_lists $p && ! firewall_blocks $p || need+=($p); done
   if (( $#need )); then
-    explain "The firewall is on. The bridge (port 8710) and Icecast (port 8000) need to accept connections from your network: otherwise macOS asks about each the first time, or blocks Icecast. After Homebrew upgrades Icecast, run ./install again to let the new one through."
+    explain "The firewall is on. The bridge needs to accept connections from your network, on ports 8710 and 8000: otherwise macOS asks the first time."
     if confirm "Let ${(j: and :)${(u)need[@]:t}} through the firewall (sudo socketfilterfw)?"; then
       for p in $need; do
         run sudo $firewall --add $p >/dev/null && run sudo $firewall --unblockapp $p >/dev/null || bad "couldn't add $p"
@@ -607,11 +607,11 @@ step_network() {
     fi
   fi
   need=()
-  for p in $app $ice; do firewall_lists $p && ! firewall_blocks $p || need+=($p); done
+  for p in $app; do firewall_lists $p && ! firewall_blocks $p || need+=($p); done
   if (( $#need )); then
     bad "the firewall may block ${(j: and :)${(u)need[@]:t}}: allow them in System Settings, Network, Firewall, Options"
   else
-    ok "the firewall lets the bridge and Icecast through"
+    ok "the firewall lets the bridge through"
   fi
 }
 

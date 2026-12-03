@@ -301,8 +301,13 @@ final class API {
     /// Constant-time comparison of the bearer token. The control socket needs none: only
     /// this Mac account reaches it, and that account can read the token anyway.
     private func authorized(_ request: HTTPRequest) -> Bool {
-        if request.fromOwner { return true }
-        guard let header = request.headers["authorization"], header.hasPrefix("Bearer ") else { return false }
+        request.fromOwner || Self.bearer(request.headers, is: token)
+    }
+
+    /// Whether the (lowercased) headers carry `token` as the bearer token, compared in
+    /// constant time. HTTPServer asks too, before reading a body (HTTPLimits).
+    nonisolated static func bearer(_ headers: [String: String], is token: Data) -> Bool {
+        guard let header = headers["authorization"], header.hasPrefix("Bearer ") else { return false }
         let given = Data(header.dropFirst("Bearer ".count).utf8)
         guard given.count == token.count else { return false }
         return zip(given, token).reduce(0) { $0 | ($1.0 ^ $1.1) } == 0
@@ -345,6 +350,7 @@ final class Bridge {
     private let listeners: ListenerWatch
     private let stream: StreamService
     private let server: HTTPServer
+    private let relay: StreamRelay?
     private let bonjour: Bonjour
 
     /// Serves on every address, or on config's listenHost and loopback.
@@ -364,7 +370,12 @@ final class Bridge {
         let api = API(token: token, config: config, mount: try Secrets.streamMount(), bonjour: bonjour, music: music,
                       library: library, stream: stream, player: player, artwork: artwork)
         let hosts = config.listenHost.map { $0 == "127.0.0.1" ? [$0] : [$0, "127.0.0.1"] } ?? []
-        server = HTTPServer(hosts: hosts, port: config.port, socketPath: Paths.controlSocket.path) { request, respond in
+        // The stream's port off loopback (Icecast has 127.0.0.1): every address, or listenHost.
+        relay = config.listenHost == "127.0.0.1" ? nil
+            : StreamRelay(hosts: config.listenHost.map { [$0] } ?? [], mount: try Secrets.streamMount(), icecast: config.icecast)
+        let tokenData = Data(token.utf8)
+        server = HTTPServer(hosts: hosts, port: config.port, socketPath: Paths.controlSocket.path,
+                            authorize: { API.bearer($0, is: tokenData) }) { request, respond in
             api.handle(request, respond: respond)
         }
     }
@@ -388,16 +399,30 @@ final class Bridge {
                 }
             }
         }
+        Self.raiseDescriptorLimit()
         player.start()
         listeners.start()
         stream.start()
         server.start()
+        relay?.start()
         bonjour.start()
+    }
+
+    /// launchd starts an agent with 256 descriptors, and the bridge uses ~60 of them itself.
+    /// More room, so that HTTPLimits.connections sits well under the limit.
+    private static func raiseDescriptorLimit() {
+        var limit = rlimit()
+        guard getrlimit(RLIMIT_NOFILE, &limit) == 0, limit.rlim_cur < 4096 else { return }
+        limit.rlim_cur = min(4096, limit.rlim_max)
+        if setrlimit(RLIMIT_NOFILE, &limit) != 0 {
+            Log.error("cannot raise the descriptor limit: \(String(cString: strerror(errno)))")
+        }
     }
 
     func stop() {
         bonjour.stop()
         server.stop()
+        relay?.stop()
         stream.stop()
     }
 }

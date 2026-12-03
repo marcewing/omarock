@@ -30,6 +30,9 @@ struct HTTPResponse {
     var body: Data
     var contentType = "application/json; charset=utf-8"
     var cacheControl = "no-store"
+    /// Instead of a reply: the connection's descriptor (blocking) for this to write to as
+    /// it likes, off the main queue, then `done` (from any queue) to close it.
+    var takeOver: ((Int32, @escaping () -> Void) -> Void)?
 
     static func json(_ status: Int, _ object: Any) -> HTTPResponse {
         let body = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data()
@@ -41,16 +44,51 @@ struct HTTPResponse {
     }
 }
 
+/// What network connections may hold (apple-bridge/API.md, Limits). Anyone who can reach
+/// the port gets this far before a token is checked, so these bound what they can make the
+/// bridge keep: connections, bytes and time. The control socket isn't limited: only this
+/// Mac account reaches it.
+struct HTTPLimits {
+    /// Open at once, long polls included: well under the descriptors the bridge has, so
+    /// MusicKit, the encoder and Icecast's pipes always get theirs. Over it, a new one is
+    /// refused (503).
+    var connections = 128
+    /// Still sending their request, in all and from one address. Over either, a new one
+    /// takes the place of the oldest that has had `grace` to send its request: its own
+    /// address's, or else one from the address with the most. With none that old, the new
+    /// one is refused (503), unless the address with the most has at least two more than
+    /// the new one's: then its oldest goes anyway. A client that sends its request at once
+    /// gets through, however many connections others hold open, unless it shares their
+    /// address or they come from as many addresses as there are places.
+    var pending = 32
+    var pendingPerPeer = 8
+    var grace: TimeInterval = 1
+    /// Bytes held for requests still being sent, across all connections.
+    var buffered = 4 * 1024 * 1024
+    var header = 16 * 1024
+    /// A request's body, with a valid token (or over the control socket) and without one
+    /// (/v1/pair's code is the largest).
+    var body = 1024 * 1024
+    var bodyWithoutToken = 4 * 1024
+    /// To send the whole request.
+    var deadline: TimeInterval = 10
+}
+
 /// A minimal HTTP/1.1 server: one request per connection (Connection: close), bodies by
 /// Content-Length only. Enough for omarock and curl. It listens on every address, IPv4 and
 /// IPv6, through one dual-stack socket, or on just the addresses it's given, and on a unix
 /// socket (the control socket) that only this Mac account's processes may use.
+///
+/// A body is read only once its headers are in, and only up to the limit for what they
+/// carry: `authorize` says whether they hold a valid token.
 ///
 /// Plain BSD sockets and GCD rather than NWListener: on macOS 27 an NWListener with a
 /// required local endpoint on the Tailscale interface accepts each flow and then fails
 /// to attach it ("connectx ... Address already in use"), so no request ever arrives.
 final class HTTPServer {
     typealias Handler = (HTTPRequest, @escaping (HTTPResponse) -> Void) -> Void
+    /// Whether the (lowercased) headers carry a valid token.
+    typealias Authorize = ([String: String]) -> Bool
 
     /// Empty: every address.
     private let hosts: [String]
@@ -58,15 +96,33 @@ final class HTTPServer {
     private let socketPath: String?
     private let queue: DispatchQueue
     private let handler: Handler
+    private let authorize: Authorize
+    /// What it serves, for the log.
+    private let label: String
+    let limits: HTTPLimits
     private var acceptSources: [DispatchSourceRead] = []
     private var socketSource: DispatchSourceRead?
     private var stopped = false
+    /// Accept sources waiting out a lack of descriptors.
+    private var paused: Set<ObjectIdentifier> = []
+    /// Network connections: open, still sending their request (oldest first), and the bytes
+    /// those hold.
+    private var open = 0
+    private var pending: [HTTPConnection] = []
+    private var buffered = 0
+    private var refused = 0
+    private var dropped = 0
+    private var lastNotice = Date.distantPast
 
-    init(hosts: [String], port: UInt16, socketPath: String? = nil, queue: DispatchQueue = .main, handler: @escaping Handler) {
+    init(hosts: [String], port: UInt16, socketPath: String? = nil, queue: DispatchQueue = .main, label: String = "API",
+         limits: HTTPLimits = HTTPLimits(), authorize: @escaping Authorize = { _ in false }, handler: @escaping Handler) {
+        self.label = label
         self.hosts = hosts
         self.port = port
         self.socketPath = socketPath
         self.queue = queue
+        self.limits = limits
+        self.authorize = authorize
         self.handler = handler
     }
 
@@ -83,29 +139,37 @@ final class HTTPServer {
         } catch {
             // The port in use (a bridge that hasn't quite quit), or listenHost not up yet.
             fds.forEach { close($0) }
-            Log.error("cannot listen on \(addresses): \(error); retrying in 5 s")
+            Log.error("\(label): cannot listen on \(addresses): \(error); retrying in 5 s")
             queue.asyncAfter(deadline: .now() + 5) { [weak self] in
                 guard let self, !stopped else { return }
                 start()
             }
             return
         }
-        for fd in fds {
-            let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
-            source.setEventHandler { [weak self] in self?.acceptPending(fd, owner: false) }
-            source.setCancelHandler { close(fd) }
-            source.resume()
-            acceptSources.append(source)
-        }
-        Log.info("API listening on \(addresses)")
+        for fd in fds { acceptSources.append(acceptSource(fd, owner: false)) }
+        Log.info("\(label) listening on \(addresses)")
     }
 
     func stop() {
         stopped = true
-        acceptSources.forEach { $0.cancel() }
+        for source in acceptSources + [socketSource].compactMap({ $0 }) {
+            source.cancel()
+            // A suspended source runs its cancel handler (which closes it) only once resumed.
+            if paused.remove(ObjectIdentifier(source)) != nil { source.resume() }
+        }
         acceptSources = []
-        socketSource?.cancel()
         socketSource = nil
+    }
+
+    private func acceptSource(_ fd: Int32, owner: Bool) -> DispatchSourceRead {
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+        source.setEventHandler { [weak self, weak source] in
+            guard let self, let source else { return }
+            acceptPending(fd, source: source, owner: owner)
+        }
+        source.setCancelHandler { close(fd) }
+        source.resume()
+        return source
     }
 
     /// The control socket, once. Not retried: what stops it (a path too long, something
@@ -113,12 +177,7 @@ final class HTTPServer {
     private func startSocket() {
         guard let socketPath, socketSource == nil else { return }
         do {
-            let fd = try Self.bindSocket(socketPath)
-            let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
-            source.setEventHandler { [weak self] in self?.acceptPending(fd, owner: true) }
-            source.setCancelHandler { close(fd) }
-            source.resume()
-            socketSource = source
+            socketSource = acceptSource(try Self.bindSocket(socketPath), owner: true)
             Log.info("API listening on \(socketPath) for this account")
         } catch {
             Log.error("cannot listen on \(socketPath): \(error)")
@@ -198,10 +257,17 @@ final class HTTPServer {
     }
 
     /// `owner`: the control socket, where only this account's processes are served.
-    private func acceptPending(_ listenFD: Int32, owner: Bool) {
+    private func acceptPending(_ listenFD: Int32, source: DispatchSourceRead, owner: Bool) {
         while true {
             let fd = accept(listenFD, nil, nil)
-            guard fd >= 0 else { return }  // EAGAIN: nothing more to accept
+            if fd < 0 {
+                switch errno {
+                case EINTR, ECONNABORTED: continue
+                case EMFILE, ENFILE, ENOBUFS, ENOMEM: pauseAccepting(source, errno)
+                default: break  // EAGAIN: nothing more to accept
+                }
+                return
+            }
             if owner {
                 var uid = uid_t.max, gid = gid_t.max
                 guard getpeereid(fd, &uid, &gid) == 0, uid == getuid() else {
@@ -214,9 +280,128 @@ final class HTTPServer {
             setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
             _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
             _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
-            HTTPConnection(fd: fd, local: owner ? "localhost" : Self.localAuthority(fd),
-                           fromLoopback: owner || Self.peerIsLoopback(fd), fromOwner: owner, queue: queue, handler: handler).start()
+            var peer: String?
+            if !owner {
+                let address = Self.peerAddress(fd)
+                guard open < limits.connections else {
+                    refuse(fd, "\(open) open, the most there may be")
+                    continue
+                }
+                guard makeRoom(for: address) else {
+                    refuse(fd, "\(pending.count) still sending a request, none for more than \(limits.grace) s")
+                    continue
+                }
+                open += 1
+                peer = address
+            }
+            let connection = HTTPConnection(fd: fd, local: owner ? "localhost" : Self.localAuthority(fd),
+                                            fromLoopback: owner || Self.peerIsLoopback(fd), fromOwner: owner, peer: peer,
+                                            server: self, queue: queue, handler: handler)
+            if peer != nil { pending.append(connection) }
+            connection.start()
         }
+    }
+
+    /// Out of descriptors: it waits a moment rather than try again at once, and drops the
+    /// oldest connection still sending a request (past its grace), so that whoever holds
+    /// those can't keep the last descriptors from clients.
+    private func pauseAccepting(_ source: DispatchSourceRead, _ error: Int32) {
+        let id = ObjectIdentifier(source)
+        guard paused.insert(id).inserted else { return }
+        source.suspend()
+        pending.first { $0.age >= limits.grace }?.drop()
+        notice("\(label): can't accept connections: \(String(cString: strerror(error))); trying again in 0.5 s")
+        queue.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, paused.remove(id) != nil else { return }
+            source.resume()
+        }
+    }
+
+    /// Room for a new connection from `address` among those still sending a request (see
+    /// HTTPLimits.pending): false if there's none to be made.
+    private func makeRoom(for address: String) -> Bool {
+        let mine = pending.filter { $0.peer == address }
+        let crowd: [HTTPConnection]
+        if mine.count >= limits.pendingPerPeer {
+            crowd = mine
+        } else if pending.count >= limits.pending {
+            // The busiest address's first, each address's oldest first.
+            let counts = Dictionary(pending.map { ($0.peer ?? "", 1) }, uniquingKeysWith: +)
+            crowd = pending.enumerated().sorted {
+                let (a, b) = (counts[$0.element.peer ?? "", default: 0], counts[$1.element.peer ?? "", default: 0])
+                return a != b ? a > b : $0.offset < $1.offset
+            }.map(\.element)
+            // Its fair share: the busiest address's oldest, however young.
+            if let busiest = crowd.first, counts[busiest.peer ?? "", default: 0] >= mine.count + 2 {
+                return evict(busiest)
+            }
+        } else {
+            return true
+        }
+        guard let oldest = crowd.first(where: { $0.age >= limits.grace }) else { return false }
+        return evict(oldest)
+    }
+
+    private func evict(_ connection: HTTPConnection) -> Bool {
+        connection.drop()
+        dropped += 1
+        notice("\(label): dropped \(dropped) connection(s) still sending a request, for newer ones (\(pending.count) waiting)")
+        return true
+    }
+
+    /// Over a limit: a 503 if it fits in the socket's buffer as it is, and closed.
+    private func refuse(_ fd: Int32, _ why: String) {
+        let body = #"{"error":"The bridge is busy: try again."}"#
+        let reply = "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json; charset=utf-8\r\n"
+            + "Content-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n" + body
+        _ = reply.withCString { write(fd, $0, strlen($0)) }
+        close(fd)
+        refused += 1
+        notice("\(label): refused \(refused) connection(s) (\(why))")
+    }
+
+    /// At most one log line a minute about limits, so a flood doesn't fill the log.
+    private func notice(_ message: String) {
+        guard Date().timeIntervalSince(lastNotice) >= 60 else { return }
+        lastNotice = Date()
+        Log.error(message)
+        refused = 0
+        dropped = 0
+    }
+
+    // What connections report, on `queue`.
+
+    /// Whether the headers carry a valid token (the body limit depends on it).
+    fileprivate func authorized(_ headers: [String: String]) -> Bool { authorize(headers) }
+
+    /// Room for `bytes` more of a request still being sent, taken if there is.
+    fileprivate func take(_ bytes: Int) -> Bool {
+        guard buffered + bytes <= limits.buffered else { return false }
+        buffered += bytes
+        return true
+    }
+
+    /// A connection that was still sending its request is done with that (it sent it, or
+    /// it's gone), and gives back what it held.
+    fileprivate func delivered(_ connection: HTTPConnection, holding bytes: Int) {
+        buffered -= bytes
+        pending.removeAll { $0 === connection }
+    }
+
+    fileprivate func closed() { open -= 1 }
+
+    /// The other end's address, without its port: what the per-address limit counts.
+    private static func peerAddress(_ fd: Int32) -> String {
+        var storage = sockaddr_storage()
+        var length = socklen_t(MemoryLayout<sockaddr_storage>.size)
+        var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+        let found = withUnsafeMutablePointer(to: &storage) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { address in
+                getpeername(fd, address, &length) == 0
+                    && getnameinfo(address, length, &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0
+            }
+        }
+        return found ? String(cString: host) : "?"
     }
 
     /// "address:port" of the connection's end on this Mac: IPv4 as itself (not IPv4-mapped),
@@ -263,51 +448,85 @@ final class HTTPServer {
     }
 }
 
+/// One connection, on `queue`: it reads one request, hands it over and writes the reply.
+/// Its descriptor is closed only by its read source's cancel handler, once GCD has let go
+/// of it, so a new connection can't get the same number while the old source still has it.
 private final class HTTPConnection {
-    private static let maxHeader = 64 * 1024
-    private static let maxBody = 1024 * 1024
-
     private let fd: Int32
     private let local: String
     private let fromLoopback: Bool
     private let fromOwner: Bool
+    /// The network address the limits count it under; nil over the control socket.
+    let peer: String?
+    private let accepted = ProcessInfo.processInfo.systemUptime
+    var age: TimeInterval { ProcessInfo.processInfo.systemUptime - accepted }
+    private weak var server: HTTPServer?
+    private let limits: HTTPLimits
     private let queue: DispatchQueue
     private let handler: HTTPServer.Handler
     private var readSource: DispatchSourceRead?
+    private var suspended = false
+    private var deadline: DispatchWorkItem?
     private var buffer = Data()
-    private var received = false
-    private var answered = false
-    private var closed = false
+    /// Bytes of `buffer` taken from the server's budget.
+    private var holding = 0
+    private var head: Head?
+    private var stage = Stage.reading
 
-    init(fd: Int32, local: String, fromLoopback: Bool, fromOwner: Bool, queue: DispatchQueue, handler: @escaping HTTPServer.Handler) {
+    private enum Stage { case reading, handling, done }
+
+    /// The request line and headers, once they're all in.
+    private struct Head {
+        let method: String
+        let target: String
+        let headers: [String: String]
+        let bodyStart: Int
+        let length: Int
+    }
+
+    init(fd: Int32, local: String, fromLoopback: Bool, fromOwner: Bool, peer: String?, server: HTTPServer,
+         queue: DispatchQueue, handler: @escaping HTTPServer.Handler) {
         self.fd = fd
         self.local = local
         self.fromLoopback = fromLoopback
         self.fromOwner = fromOwner
+        self.peer = peer
+        self.server = server
+        limits = server.limits
         self.queue = queue
         self.handler = handler
     }
 
     func start() {
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
-        // The source holds the connection alive until the request is read.
+        // The source holds the connection alive until it's cancelled.
         source.setEventHandler { [self] in readAvailable() }
+        let fd = self.fd
+        source.setCancelHandler { close(fd) }
         source.resume()
         readSource = source
-        // Drop clients that never finish sending a request (long polls are already received).
-        queue.asyncAfter(deadline: .now() + 30) { [self] in
-            if !received { finish() }
-        }
+        // Drop clients that don't send a whole request in time (long polls are already received).
+        let expire = DispatchWorkItem { [weak self] in self?.finish() }
+        deadline = expire
+        queue.asyncAfter(deadline: .now() + limits.deadline, execute: expire)
     }
 
     private func readAvailable() {
-        var chunk = [UInt8](repeating: 0, count: 65536)
+        guard stage == .reading else { return }
+        // Only what the request can still use: the rest of the headers, or of the body
+        // their Content-Length gives. Anything past that stays unread.
+        let want = head.map { $0.bodyStart + $0.length - buffer.count } ?? limits.header + 4 - buffer.count
+        var chunk = [UInt8](repeating: 0, count: max(1, min(want, 65536)))
         let n = read(fd, &chunk, chunk.count)
         if n < 0 {
             if errno == EAGAIN || errno == EINTR { return }
             return finish()
         }
         if n == 0 { return finish() }  // client closed before a full request
+        if peer != nil {
+            guard server?.take(n) == true else { return finish() }
+            holding += n
+        }
         buffer.append(contentsOf: chunk[0..<n])
 
         switch parse() {
@@ -318,10 +537,10 @@ private final class HTTPConnection {
         case .tooLarge:
             send(.error(413, "The request is too large."))
         case .request(let request):
-            received = true
             // Stop reading; the reply (maybe after a long poll) closes the connection.
-            readSource?.cancel()
-            readSource = nil
+            stage = .handling
+            settle()
+            suspend()
             handler(request) { [self] response in send(response) }
         }
     }
@@ -331,35 +550,41 @@ private final class HTTPConnection {
     }
 
     private func parse() -> Parse {
-        guard let end = buffer.range(of: Data("\r\n\r\n".utf8)) else {
-            return buffer.count > Self.maxHeader ? .tooLarge : .incomplete
+        if head == nil {
+            guard let end = buffer.range(of: Data("\r\n\r\n".utf8)) else {
+                return buffer.count > limits.header ? .tooLarge : .incomplete
+            }
+            guard end.lowerBound <= limits.header else { return .tooLarge }
+            guard let text = String(data: buffer[..<end.lowerBound], encoding: .utf8) else { return .bad("The request isn't UTF-8.") }
+            var lines = text.components(separatedBy: "\r\n")
+            let parts = lines.removeFirst().split(separator: " ")
+            guard parts.count == 3, parts[2].hasPrefix("HTTP/1.") else { return .bad("Malformed request line.") }
+
+            var headers: [String: String] = [:]
+            for line in lines {
+                guard let colon = line.firstIndex(of: ":") else { return .bad("Malformed header.") }
+                headers[line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()] =
+                    line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            }
+
+            let length = Int(headers["content-length"] ?? "0") ?? -1
+            guard length >= 0 else { return .bad("Bad Content-Length.") }
+            // A body as large as a token holder's only with the token.
+            let room = fromOwner || server?.authorized(headers) == true ? limits.body : limits.bodyWithoutToken
+            guard length <= room else { return .tooLarge }
+            head = Head(method: String(parts[0]), target: String(parts[1]), headers: headers,
+                        bodyStart: end.upperBound, length: length)
         }
-        guard let head = String(data: buffer[..<end.lowerBound], encoding: .utf8) else { return .bad("The request isn't UTF-8.") }
-        var lines = head.components(separatedBy: "\r\n")
-        let parts = lines.removeFirst().split(separator: " ")
-        guard parts.count == 3, parts[2].hasPrefix("HTTP/1.") else { return .bad("Malformed request line.") }
+        guard let head else { return .incomplete }
+        guard buffer.count >= head.bodyStart + head.length else { return .incomplete }
 
-        var headers: [String: String] = [:]
-        for line in lines {
-            guard let colon = line.firstIndex(of: ":") else { return .bad("Malformed header.") }
-            headers[line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()] =
-                line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-        }
-
-        let length = Int(headers["content-length"] ?? "0") ?? -1
-        guard length >= 0 else { return .bad("Bad Content-Length.") }
-        guard length <= Self.maxBody else { return .tooLarge }
-        let bodyStart = end.upperBound
-        guard buffer.count - bodyStart >= length else { return .incomplete }
-
-        let target = String(parts[1])
-        let components = URLComponents(string: target)
+        let components = URLComponents(string: head.target)
         var query: [String: String] = [:]
         for item in components?.queryItems ?? [] { query[item.name] = item.value ?? "" }
-        return .request(HTTPRequest(method: String(parts[0]), path: components?.percentEncodedPath ?? target,
-                                    query: query, headers: headers,
-                                    body: buffer.subdata(in: bodyStart..<bodyStart + length),
-                                    authority: Self.authority(headers["host"], local: local), fromLoopback: fromLoopback,
+        let body = buffer.subdata(in: head.bodyStart..<head.bodyStart + head.length)
+        return .request(HTTPRequest(method: head.method, path: components?.percentEncodedPath ?? head.target,
+                                    query: query, headers: head.headers, body: body,
+                                    authority: Self.authority(head.headers["host"], local: local), fromLoopback: fromLoopback,
                                     fromOwner: fromOwner))
     }
 
@@ -372,10 +597,14 @@ private final class HTTPConnection {
     }
 
     private func send(_ response: HTTPResponse) {
-        guard !answered, !closed else { return }
-        answered = true
-        readSource?.cancel()
-        readSource = nil
+        guard stage != .done else { return }
+        stage = .done
+        settle()
+        suspend()
+        if let takeOver = response.takeOver {
+            _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK)
+            return takeOver(fd) { [self] in queue.async { self.teardown() } }
+        }
         let reason = HTTPURLResponse.localizedString(forStatusCode: response.status).capitalized
         var head = "HTTP/1.1 \(response.status) \(reason)\r\n"
         head += "Content-Type: \(response.contentType)\r\n"
@@ -383,11 +612,10 @@ private final class HTTPConnection {
         head += "Cache-Control: \(response.cacheControl)\r\n"
         head += "Connection: close\r\n\r\n"
         let data = Data(head.utf8) + response.body
-        closed = true
 
         // Replies are small; write them blocking, off the main queue, then close.
         let fd = self.fd
-        DispatchQueue.global().async {
+        DispatchQueue.global().async { [self] in
             _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK)
             var timeout = timeval(tv_sec: 10, tv_usec: 0)
             setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
@@ -399,15 +627,48 @@ private final class HTTPConnection {
                     offset += n
                 }
             }
-            close(fd)
+            queue.async { [self] in teardown() }
         }
     }
 
+    /// Closed for a newer connection (HTTPLimits.pending).
+    func drop() { finish() }
+
     private func finish() {
-        guard !closed else { return }
-        closed = true
-        readSource?.cancel()
+        guard stage != .done else { return }
+        stage = .done
+        settle()
+        teardown()
+    }
+
+    /// Done sending a request (or giving up on it): the timer, the buffer and what the
+    /// limits counted go.
+    private func settle() {
+        deadline?.cancel()
+        deadline = nil
+        buffer = Data()
+        head = nil
+        if peer != nil, holding >= 0 {
+            server?.delivered(self, holding: holding)
+            holding = -1
+        }
+    }
+
+    private func suspend() {
+        guard let readSource, !suspended else { return }
+        readSource.suspend()
+        suspended = true
+    }
+
+    /// Cancels the read source, whose cancel handler closes the descriptor.
+    private func teardown() {
+        guard let source = readSource else { return }
         readSource = nil
-        close(fd)
+        source.cancel()
+        if suspended {
+            suspended = false
+            source.resume()
+        }
+        if peer != nil { server?.closed() }
     }
 }

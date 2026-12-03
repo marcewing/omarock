@@ -7,7 +7,7 @@ other stream. omarock talks to the bridge for search, browsing, the queue and th
 transport ([API.md](API.md)).
 
 ```
-Mac:   MusicKit plays ─▶ process tap (muted on the Mac) ─▶ Ogg FLAC, libFLAC ─▶ Icecast :8000
+Mac:   MusicKit plays ─▶ process tap (muted on the Mac) ─▶ Ogg FLAC ─▶ Icecast ─▶ bridge :8000
                                                                                     │ your network
 Linux: omarock ◀──── bridge API :8710 (JSON, bearer token) ────────────────────────┤
        mpd ◀──────── http://<mac>:8000/omarock-<secret>.ogg ◀───────────────────────┘
@@ -141,10 +141,11 @@ for them, and offers to open System Settings):
   the bridge still works, but omarock needs the Mac's name typed in. If you turned it
   down, switch omarock bridge on in System Settings → Privacy & Security → Local Network.
 
-**The firewall.** If macOS's firewall is on, `./install` offers to let the bridge (port
-8710) and Icecast (port 8000) through (`sudo socketfilterfw`). Homebrew's Icecast changes
-with each upgrade, so run `./install` again after `brew upgrade icecast`. With "Block all
-incoming connections" on, nothing gets through: switch that off first.
+**The firewall.** If macOS's firewall is on, `./install` offers to let the bridge through
+(`sudo socketfilterfw`): its API on port 8710 and the stream on port 8000. From bridge
+0.15.0 the bridge serves the stream itself, relayed from its Icecast, which listens on
+the Mac's loopback only, so Icecast needs no firewall entry. With "Block all incoming
+connections" on, nothing gets through: switch that off first.
 
 If macOS says the login item needs approval, allow OmarockBridge in System Settings →
 General → Login Items.
@@ -288,7 +289,7 @@ you can open the folder (700): the bridge and the installer keep it that way.
 ```jsonc
 { "listenHost": "100.64.0.10",   // only this address and loopback, and no Bonjour
                                  // (default: every address the Mac has)
-  "port": 8710,                  // the API's port (Icecast's is 8000)
+  "port": 8710,                  // the API's port (the stream's is 8000)
   "streamURL": "http://…:8000/live.ogg",  // what /health hands out (default: the secret one)
   "icecast": "/opt/homebrew/bin/icecast",
   "startAtLogin": true }         // false: no launch agent; run the app by hand

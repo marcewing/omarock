@@ -1,9 +1,9 @@
 import Foundation
 
-/// The Icecast config the bridge runs its Icecast with: the stream on every address (or
-/// listenHost and loopback), at a mount only token holders can name, near-live limits, and
-/// passwords made on first launch. Its web root is an empty folder, so port 8000 serves
-/// the mount and nothing else (the admin pages need the admin password).
+/// The Icecast config the bridge runs its Icecast with: the stream on 127.0.0.1 only (from
+/// 0.15.0; the network reaches it through StreamRelay), at a mount only token holders can
+/// name, near-live limits, and passwords made on first launch. Its web root is an empty
+/// folder, so it serves the mount and nothing else (the admin pages need the admin password).
 ///
 /// It's rewritten at every launch, so it follows the token and listenHost, unless someone
 /// took the marker line out to keep their own edits.
@@ -25,14 +25,13 @@ enum IcecastConfig {
         // Homebrew's admin pages: {prefix}/bin/icecast → {prefix}/share/icecast.
         let share = URL(fileURLWithPath: icecast).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("share/icecast").path
-        // Every address: no bind-address gives one dual-stack socket, IPv4 and IPv6.
-        let sockets = (listenHost.map { [$0, "127.0.0.1"] } ?? [nil]).map { host in
-            """
+        // Loopback only: StreamRelay has the port on every other address.
+        let sockets = """
                 <listen-socket>
-                    <port>\(Icecast.port)</port>\(host.map { "\n        <bind-address>\(escape($0))</bind-address>" } ?? "")
+                    <port>\(Icecast.port)</port>
+                    <bind-address>127.0.0.1</bind-address>
                 </listen-socket>
             """
-        }.joined(separator: "\n")
         let xml = """
         <icecast>
             \(marker)
@@ -41,7 +40,8 @@ enum IcecastConfig {
             <hostname>\(escape(listenHost ?? LocalName.bonjour() ?? "localhost"))</hostname>
 
             <limits>
-                <clients>8</clients>
+                <!-- the source, StreamRelay's listeners (16 at most) and the bridge's own checks -->
+                <clients>32</clients>
                 <sources>2</sources>
                 <!-- ~4 s of FLAC: enough slack for a hiccup, small enough to stay near-live -->
                 <queue-size>524288</queue-size>
@@ -60,7 +60,7 @@ enum IcecastConfig {
                 <admin-password>\(admin)</admin-password>
             </authentication>
 
-            <!-- Every address, unless config.json's listenHost: plain HTTP, so a trusted network. -->
+            <!-- 127.0.0.1 only: the network gets the stream through the bridge (StreamRelay). -->
         \(sockets)
 
             <mount type="normal">

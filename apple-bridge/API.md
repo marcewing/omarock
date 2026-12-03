@@ -49,8 +49,26 @@ name, works the same.
   logs it): it never follows a link. `curl --unix-socket … http://localhost/v1/health`.
   Use 400 for bad input, 404 for an unknown id, 409 if MusicKit isn't
   authorized or there's no subscription, and 502 if Apple's API failed.
-- The stream is separate: Icecast on the Mac, port 8000, on every address as the
-  API is. From 0.9.0 its address has a secret in it,
+- **Limits (0.15.0):** anyone who reaches the port gets this far before the token is
+  checked, so the bridge bounds what such connections can hold. A request must arrive
+  whole within 10 s, with at most 16 KB of headers. Its body may be 1 MB with a valid
+  token (or over the control socket) and 4 KB without one, which `/v1/pair` needs; the
+  bridge decides from the headers, before reading the body, and answers 413 to more
+  (the close may reach the client as a reset). At most 32 connections may be sending a
+  request at once, 8 from one address. A new one takes the place of the oldest that has
+  had a second to send its request, from its own address, or else from the address with
+  the most (which also gives way when it has two more than the new one's). Failing
+  that, and past 128 connections in all (long polls included), it gets 503. The control
+  socket isn't limited. Before 0.15.0 none of this held: a peer that sent 1 MB bodies
+  and closed could make the bridge hold each for 30 s.
+- The stream is separate: port 8000, on every address as the API is. From 0.15.0 the
+  bridge itself serves it there, relaying it from its Icecast, which listens on
+  127.0.0.1:8000 only: a request for the stream's mount is passed on, over a connection
+  checked to reach this account's Icecast (below), and anything else gets 404, under
+  the API's kind of limits (16 connections, 4 still sending a request from one
+  address). Icecast has nothing of the kind: before 0.15.0 eight connections that never
+  finished their headers took all its places, and then neither omarock nor the bridge's
+  own source got in. The address is unchanged. From 0.9.0 its address has a secret in it,
   `http://100.64.0.10:8000/omarock-SECRET.ogg`, where SECRET is the first 32 hex
   digits of HMAC-SHA256(token, "stream"), and `/v1/health` gives it only to a
   request with the right token. So only someone with the token can find it, and a
