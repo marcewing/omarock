@@ -328,6 +328,8 @@ python3 -I tests/test_art.py
 python3 -I spotify/test_soloist_shim.py
 dbus-run-session -- python3 -I spotify/test_mpris.py
 apple-bridge/test-scripts.zsh                           # on a Mac: the bridge scripts
+apple-bridge/test-http.zsh                              # on a Mac: the bridge's HTTP limits
+apple-bridge/test-stream.zsh                            # on a Mac: the stream relay (brew install icecast)
 tools/capture/argv-survey capture [out-dir]             # before a release (long)
 OMAROCK_THROWAWAY=yes tools/capture/argv-installer      # in a test VM only
 OMAROCK_THROWAWAY=yes tools/capture/vm-checks           # in a test VM only
@@ -386,6 +388,21 @@ folder and no control socket, so they ask over TCP, as they do when the bridge
 is down and another account may hold its port. zsh's math runs any `$(…)` in an
 array subscript (`path[$(cmd)]`), so only digits from the bridge may reach
 `(( ))`: it serves such values and checks that nothing runs.
+
+The bridge listens on every network, so anyone who can reach the Mac gets as
+far as its HTTP server before a token is checked: what they can make it hold is
+capped (apple-bridge/API.md, "Limits"). `apple-bridge/test-http.zsh` builds
+`HTTPServer.swift` alone with swiftc and serves it on a scratch port, ::1
+standing in for another machine: an oversized body refused before it's read,
+the 10 s deadline, 200 idle connections from one address held to its 8 while
+another address is served, and connections that each send a megabyte and close
+for 5 s, with the server's memory staying small and health answering
+throughout. Icecast has no such limits (a few connections that never finish
+their headers take all its places, the bridge's own source included), so it
+listens on the Mac's loopback only, and port 8000 on the network is the
+bridge's stream relay (`StreamRelay.swift`): the same limits, and only the
+stream's secret mount is passed on. `apple-bridge/test-stream.zsh` runs it in
+front of a scratch Homebrew Icecast on a free port.
 
 It drives the panel with real key presses (QtTest's event injector) and clicks,
 saves screenshots, and fails on any QML warning from the plugin, or if the panel
