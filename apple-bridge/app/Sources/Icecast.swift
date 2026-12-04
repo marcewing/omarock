@@ -9,7 +9,9 @@ import Foundation
 /// (the same addresses and ports, which no other connection can have). Whatever else
 /// answers on the port gets nothing. On macOS another account can listen on a free
 /// 127.0.0.1:8000 before the bridge starts it, and anyone can beside a wildcard bind of
-/// their own; neither can pass as a process of this user.
+/// their own; neither can pass as a process of this user. And from 0.15.2, only to one that
+/// a complete listing of its sockets shows listening on loopback alone: not one with a
+/// listener on the network, which would skip StreamRelay, nor one the bridge couldn't list.
 enum Icecast {
     static let port: UInt16 = 8000
 
@@ -18,8 +20,21 @@ enum Icecast {
         var description: String { "something else answered on 127.0.0.1:\(port), not this account's Icecast; sent it nothing" }
     }
 
+    /// An Icecast of this account took the connection, but it listens beyond loopback, or
+    /// the bridge couldn't list what it listens on (`ports` nil). It was sent nothing.
+    struct Unconfined: Error, CustomStringConvertible {
+        var pid: pid_t
+        var ports: [UInt16]?
+        var description: String {
+            guard let ports else { return "couldn't list what this account's Icecast (pid \(pid)) listens on; sent it nothing" }
+            return "this account's Icecast (pid \(pid)) listens on port \(ports.map(String.init).joined(separator: ", ")) beyond the Mac itself; sent it nothing"
+        }
+    }
+
     /// `--encode`'s exit status when it found NotOurs.
     static let notOursStatus: Int32 = 3
+    /// And Unconfined.
+    static let unconfinedStatus: Int32 = 4
 
     enum Holder: Equatable {
         /// Nothing listens on the port.
@@ -28,6 +43,8 @@ enum Icecast {
         case ours(pid_t)
         /// Something else did.
         case taken
+        /// An Icecast of this account did, but isn't on loopback only, or couldn't be listed.
+        case unconfined(pid_t, [UInt16]?)
     }
 
     /// Who takes a connection to the port. Sends nothing; blocks for up to `timeout`.
@@ -38,6 +55,8 @@ enum Icecast {
             return .ours(pid)
         } catch is NotOurs {
             return .taken
+        } catch let error as Unconfined {
+            return .unconfined(error.pid, error.ports)
         } catch {
             return .free
         }
@@ -45,7 +64,8 @@ enum Icecast {
 
     /// A connection to 127.0.0.1:`port` that an Icecast of this account has accepted, and
     /// that Icecast's pid. Throws NotOurs (the socket closed, nothing sent) when something
-    /// else took it, and BridgeError when nothing did.
+    /// else took it, Unconfined when that Icecast isn't shown to listen on loopback only,
+    /// and BridgeError when nothing did.
     static func connect(executable: String, port: UInt16 = port, timeout: TimeInterval = 2) throws -> (Int32, pid_t) {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { throw BridgeError("socket(): \(String(cString: strerror(errno)))") }
@@ -81,6 +101,11 @@ enum Icecast {
         let deadline = Date().addingTimeInterval(timeout)
         repeat {
             for pid in candidates where accepted(pid: pid, port: port, from: UInt16(bigEndian: local.sin_port)) {
+                let ports = exposedPorts(pid: pid)
+                guard ports == [] else {
+                    close(fd)
+                    throw Unconfined(pid: pid, ports: ports)
+                }
                 return (fd, pid)
             }
             usleep(5_000)
@@ -109,7 +134,7 @@ enum Icecast {
 
     /// Whether `pid` holds the server end of the connection 127.0.0.1:`from` → 127.0.0.1:`port`.
     private static func accepted(pid: pid_t, port: UInt16, from: UInt16) -> Bool {
-        tcpSockets(pid).contains { socket in
+        (tcpSockets(pid) ?? []).contains { socket in
             socket.state == TSI_S_ESTABLISHED && socket.localPort == port && socket.foreignPort == from
                 && socket.localIsLoopback && socket.foreignIsLoopback
         }
@@ -117,14 +142,15 @@ enum Icecast {
 
     /// Whether `pid` listens on `port`.
     static func listens(pid: pid_t, port: UInt16 = port) -> Bool {
-        tcpSockets(pid).contains { $0.state == TSI_S_LISTEN && $0.localPort == port }
+        (tcpSockets(pid) ?? []).contains { $0.state == TSI_S_LISTEN && $0.localPort == port }
     }
 
     /// The ports `pid` listens on at an address other than loopback (0.15.1): every address,
     /// or a specific one. An Icecast of the bridge's listens on 127.0.0.1 only; this catches
-    /// a config that says otherwise in a way IcecastConfig.exposure doesn't know.
-    static func exposedPorts(pid: pid_t) -> [UInt16] {
-        tcpSockets(pid).filter { $0.state == TSI_S_LISTEN && !$0.localIsLoopback }.map(\.localPort)
+    /// a config that says otherwise in a way IcecastConfig.check doesn't know. Empty only
+    /// when the listing was complete; nil when it wasn't (0.15.2).
+    static func exposedPorts(pid: pid_t) -> [UInt16]? {
+        tcpSockets(pid)?.filter { $0.state == TSI_S_LISTEN && !$0.localIsLoopback }.map(\.localPort)
     }
 
     private struct TCPSocket {
@@ -135,37 +161,59 @@ enum Icecast {
         var foreignIsLoopback: Bool
     }
 
-    private static func tcpSockets(_ pid: pid_t) -> [TCPSocket] {
-        let size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
-        guard size > 0 else { return [] }
-        var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(size) / MemoryLayout<proc_fdinfo>.stride)
-        let got = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &fds, Int32(fds.count * MemoryLayout<proc_fdinfo>.stride))
-        guard got > 0 else { return [] }
-        return fds.prefix(Int(got) / MemoryLayout<proc_fdinfo>.stride).compactMap { fd in
-            guard fd.proc_fdtype == PROX_FDTYPE_SOCKET else { return nil }
-            var info = socket_fdinfo()
-            let size = Int32(MemoryLayout<socket_fdinfo>.size)
-            guard proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDSOCKETINFO, &info, size) == size,
-                  info.psi.soi_kind == SOCKINFO_TCP else { return nil }
-            let tcp = info.psi.soi_proto.pri_tcp
-            let ini = tcp.tcpsi_ini
-            // An IPv4 connection to a dual-stack listener is an IPv4 socket once accepted;
-            // an IPv6 one may still carry it as ::ffff:127.0.0.1.
-            // ::1 too, for a listener on it.
-            func loopback(_ address: in4in6_addr, _ v6: in6_addr) -> Bool {
-                if Int32(ini.insi_vflag) & INI_IPV4 != 0 { return UInt32(bigEndian: address.i46a_addr4.s_addr) >> 24 == 127 }
-                var v6 = v6
-                return withUnsafeBytes(of: &v6) { b in
-                    (b[0..<10].allSatisfy { $0 == 0 } && b[10] == 0xFF && b[11] == 0xFF && b[12] == 127)
-                        || (b[0..<15].allSatisfy { $0 == 0 } && b[15] == 1)
-                }
+    /// Every TCP socket of `pid`, or nil unless the listing is known to be complete
+    /// (0.15.2): the process is gone or can't be read, its descriptors filled the buffer
+    /// (more may have opened since the size was asked; tried again), or a socket's details
+    /// couldn't be read for any reason but that it has closed since it was listed. One that
+    /// closed wasn't a listener all along, and one opened since, in its place or not, is
+    /// after this listing, as for any listing; the next check sees it.
+    private static func tcpSockets(_ pid: pid_t) -> [TCPSocket]? {
+        let stride = MemoryLayout<proc_fdinfo>.stride
+        for _ in 0..<4 {
+            let size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+            guard size > 0 else { return nil }
+            // Room for more than asked for: a full buffer may have been cut short.
+            let capacity = Int(size) / stride + 64
+            var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: capacity)
+            let got = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &fds, Int32(capacity * stride))
+            guard got > 0 else { return nil }
+            let count = Int(got) / stride
+            guard count < capacity else { continue }
+            var sockets: [TCPSocket] = []
+            for fd in fds.prefix(count) where fd.proc_fdtype == PROX_FDTYPE_SOCKET {
+                var info = socket_fdinfo()
+                let size = Int32(MemoryLayout<socket_fdinfo>.size)
+                errno = 0
+                let read = proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDSOCKETINFO, &info, size)
+                if read <= 0, errno == EBADF { continue }
+                guard read == size else { return nil }
+                guard info.psi.soi_kind == SOCKINFO_TCP else { continue }
+                sockets.append(tcpSocket(info))
             }
-            return TCPSocket(state: tcp.tcpsi_state,
-                             localPort: UInt16(bigEndian: UInt16(truncatingIfNeeded: ini.insi_lport)),
-                             foreignPort: UInt16(bigEndian: UInt16(truncatingIfNeeded: ini.insi_fport)),
-                             localIsLoopback: loopback(ini.insi_laddr.ina_46, ini.insi_laddr.ina_6),
-                             foreignIsLoopback: loopback(ini.insi_faddr.ina_46, ini.insi_faddr.ina_6))
+            return sockets
         }
+        return nil
+    }
+
+    private static func tcpSocket(_ info: socket_fdinfo) -> TCPSocket {
+        let tcp = info.psi.soi_proto.pri_tcp
+        let ini = tcp.tcpsi_ini
+        // An IPv4 connection to a dual-stack listener is an IPv4 socket once accepted;
+        // an IPv6 one may still carry it as ::ffff:127.0.0.1.
+        // ::1 too, for a listener on it.
+        func loopback(_ address: in4in6_addr, _ v6: in6_addr) -> Bool {
+            if Int32(ini.insi_vflag) & INI_IPV4 != 0 { return UInt32(bigEndian: address.i46a_addr4.s_addr) >> 24 == 127 }
+            var v6 = v6
+            return withUnsafeBytes(of: &v6) { b in
+                (b[0..<10].allSatisfy { $0 == 0 } && b[10] == 0xFF && b[11] == 0xFF && b[12] == 127)
+                    || (b[0..<15].allSatisfy { $0 == 0 } && b[15] == 1)
+            }
+        }
+        return TCPSocket(state: tcp.tcpsi_state,
+                         localPort: UInt16(bigEndian: UInt16(truncatingIfNeeded: ini.insi_lport)),
+                         foreignPort: UInt16(bigEndian: UInt16(truncatingIfNeeded: ini.insi_fport)),
+                         localIsLoopback: loopback(ini.insi_laddr.ina_46, ini.insi_laddr.ina_6),
+                         foreignIsLoopback: loopback(ini.insi_faddr.ina_46, ini.insi_faddr.ina_6))
     }
 
     /// GET `path` from our Icecast with the admin password: the status code and body.

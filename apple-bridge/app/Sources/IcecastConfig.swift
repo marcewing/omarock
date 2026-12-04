@@ -7,20 +7,31 @@ import Foundation
 ///
 /// It's rewritten at every launch, so it follows the token and listenHost, unless someone
 /// took the marker line out to keep their own edits. Then it must listen on loopback only,
-/// or the bridge doesn't start Icecast with it (`exposure`).
+/// or the bridge doesn't start Icecast with it (`check`).
 enum IcecastConfig {
     static let marker = "<!-- Written by the omarock bridge at each launch. Delete this line to keep your own edits. -->"
 
     /// Writes icecast.xml (and the passwords it needs), unless it's the user's own. An
     /// unchanged file is left alone, so its date says when it last changed (StreamService
-    /// restarts an Icecast older than that).
+    /// restarts an Icecast older than that). It writes only where there's no file, or over
+    /// a regular file whose bytes have the marker: anything it can't read, in any encoding,
+    /// is left as it is (0.15.2), and `check` keeps Icecast from running with it.
     static func prepare(listenHost: String?, icecast: String) throws {
         let source = try Secrets.sourcePassword()
         let admin = try Secrets.adminPassword()
         let relay = try Secrets.relayPassword()
         let mount = try Secrets.streamMount()
-        let existing = try? String(contentsOf: Paths.icecastConfig, encoding: .utf8)
-        if let existing, !existing.contains(marker) { return }
+        var file = stat()
+        let existing: Data?
+        if lstat(Paths.icecastConfig.path, &file) == 0 {
+            guard file.st_mode & S_IFMT == S_IFREG, let data = try? Data(contentsOf: Paths.icecastConfig),
+                  data.range(of: Data(marker.utf8)) != nil
+            else { return }
+            existing = data
+        } else {
+            guard errno == ENOENT else { return }
+            existing = nil
+        }
         try FileManager.default.createDirectory(at: Paths.logs, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: Paths.icecastWeb, withIntermediateDirectories: true)
         // Homebrew's admin pages: {prefix}/bin/icecast → {prefix}/share/icecast.
@@ -96,21 +107,36 @@ enum IcecastConfig {
         </icecast>
 
         """
-        guard xml != existing else { return }
+        guard Data(xml.utf8) != existing else { return }
         try Secrets.writePrivate(xml, to: Paths.icecastConfig)
     }
 
     // MARK: The user's own icecast.xml
 
-    /// Why Icecast mustn't run with icecast.xml, or nil if every listener it declares is on
-    /// loopback (0.15.1). An icecast.xml without the marker is the user's own and isn't
-    /// rewritten, so one from before 0.15.0 can still listen on the network, beside the
-    /// relay (a specific address) or instead of it (every address, which takes port 8000
-    /// from it): either way, with none of the relay's limits. The bridge doesn't change the
-    /// file; it says what to change. No file: nil, Icecast can't start without one.
-    static func exposure() -> String? {
-        guard let xml = try? Data(contentsOf: Paths.icecastConfig) else { return nil }
-        return exposure(xml)
+    enum Verdict: Equatable {
+        /// Every listener icecast.xml declares is on loopback: the only answer that lets
+        /// Icecast run.
+        case loopbackOnly
+        /// One isn't; why, and what to change.
+        case exposed(String)
+        /// The bridge couldn't tell (0.15.2): the file can't be read, isn't UTF-8, doesn't
+        /// parse, or has a DOCTYPE. Why, and what to change.
+        case unchecked(String)
+    }
+
+    /// Whether Icecast may run with icecast.xml (0.15.1). An icecast.xml without the marker
+    /// is the user's own and isn't rewritten, so one from before 0.15.0 can still listen on
+    /// the network, beside the relay (a specific address) or instead of it (every address,
+    /// which takes port 8000 from it): either way, with none of the relay's limits. The
+    /// bridge doesn't change the file; it says what to change.
+    static func check() -> Verdict {
+        do {
+            return check(try Data(contentsOf: Paths.icecastConfig))
+        } catch {
+            let posix = (error as NSError).userInfo[NSUnderlyingErrorKey] as? NSError
+            let reason = posix?.domain == NSPOSIXErrorDomain ? String(cString: strerror(Int32(posix!.code))) : "Cocoa error \((error as NSError).code)"
+            return .unchecked("icecast.xml can't be read (\(reason)): fix that, or delete icecast.xml and the bridge writes its own")
+        }
     }
 
     /// The listeners as Icecast 2.4's cfgfile.c reads them: each `<listen-socket>` (here,
@@ -120,16 +146,21 @@ enum IcecastConfig {
     /// port + 1 on the same address, so it's covered by the same check. A bind-address
     /// passes only as a literal 127.x.x.x or ::1, with nothing but text in the element: a
     /// hostname, or an entity or element Icecast would read differently, doesn't.
-    static func exposure(_ xml: Data) -> String? {
+    /// Only UTF-8 is checked (with no NUL bytes, which libxml2 would take for UTF-16 or
+    /// UCS-4, and no other encoding declared), so the text checked here is the text
+    /// Icecast reads.
+    static func check(_ xml: Data) -> Verdict {
         let fix = "or delete icecast.xml and the bridge writes its own"
-        // The bytes as Icecast's libxml2 gets them, in whatever encoding they declare.
-        guard let document = try? XMLDocument(data: xml, options: []), let root = document.rootElement(),
-              root.localName == "icecast"
-        else { return "icecast.xml isn't an Icecast config the bridge can read: fix it, \(fix)" }
-        // Entities could make a bind-address read differently here and in Icecast.
-        guard document.dtd == nil, !(String(data: xml, encoding: .utf8)?.contains("<!DOCTYPE") ?? false) else {
-            return "icecast.xml has a DOCTYPE, so the bridge can't check where Icecast listens: take it out, \(fix)"
+        guard let text = String(data: xml, encoding: .utf8), !xml.contains(0), declaresUTF8(text) else {
+            return .unchecked("icecast.xml isn't UTF-8, so the bridge can't check where Icecast listens: save it as UTF-8, \(fix)")
         }
+        // Entities could make a bind-address read differently here and in Icecast.
+        guard !text.contains("<!DOCTYPE") else {
+            return .unchecked("icecast.xml has a DOCTYPE, so the bridge can't check where Icecast listens: take it out, \(fix)")
+        }
+        guard let document = try? XMLDocument(data: xml, options: []), document.dtd == nil,
+              let root = document.rootElement(), root.localName == "icecast"
+        else { return .unchecked("icecast.xml isn't an Icecast config the bridge can read: fix it, \(fix)") }
 
         func children(_ element: XMLElement, _ name: String) -> [XMLElement] {
             (element.children ?? []).compactMap { $0 as? XMLElement }.filter { $0.localName == name }
@@ -159,8 +190,22 @@ enum IcecastConfig {
         // Icecast drops the root-level listener when <icecast> has a listen-socket of its own.
         var problems = descendants(root, "listen-socket").compactMap { problem($0, "listen-socket") }
         if children(root, "listen-socket").isEmpty, let listener = problem(root, "root-level listener") { problems.append(listener) }
-        guard let first = problems.first else { return nil }
-        return "\(first): give it <bind-address>127.0.0.1</bind-address> (the network gets the stream through the bridge), \(fix)"
+        guard let first = problems.first else { return .loopbackOnly }
+        return .exposed("\(first): give it <bind-address>127.0.0.1</bind-address> (the network gets the stream through the bridge), \(fix)")
+    }
+
+    /// Whether the XML declaration, if there is one, names no encoding or UTF-8.
+    private static func declaresUTF8(_ text: String) -> Bool {
+        let start = text.drop { $0 == "\u{FEFF}" }
+        guard start.hasPrefix("<?xml"), let end = start.range(of: "?>") else { return true }
+        let declaration = String(start[..<end.lowerBound])
+        guard let pattern = try? NSRegularExpression(pattern: #"encoding\s*=\s*["']([^"']*)["']"#) else { return false }
+        let range = NSRange(declaration.startIndex..., in: declaration)
+        guard let match = pattern.firstMatch(in: declaration, range: range) else {
+            return !declaration.contains("encoding")
+        }
+        let name = (declaration as NSString).substring(with: match.range(at: 1)).lowercased()
+        return name == "utf-8" || name == "utf8"
     }
 
     /// 127.0.0.0/8 or ::1, written as an address.

@@ -278,7 +278,7 @@ you can open the folder (700): the bridge and the installer keep it that way.
 | --- | --- |
 | `token` | The API token omarock sends (made on first run). |
 | `source.password`, `admin.password`, `relay.password` | Icecast's passwords (made on first run). |
-| `icecast.xml` | Icecast's config, rewritten at each launch. Delete its first comment line to keep your own edits. From bridge 0.15.1 your own must listen on 127.0.0.1 only (each `<listen-socket>` with `<bind-address>127.0.0.1</bind-address>`), or the bridge doesn't start Icecast. |
+| `icecast.xml` | Icecast's config, rewritten at each launch. Delete its first comment line to keep your own edits. From bridge 0.15.1 your own must listen on 127.0.0.1 only (each `<listen-socket>` with `<bind-address>127.0.0.1</bind-address>`), and from 0.15.2 be saved as UTF-8, or the bridge doesn't start Icecast. |
 | `config.json` | Optional settings (below). |
 | `INSTALLED` | The commit the installed app was built from. |
 | `api.sock` | The bridge's control socket (from 0.14.0): the installer pairs and asks for Apple Music access through it, without the token. Only your account can use it. |
@@ -409,7 +409,10 @@ For what `./install` says while it sets the bridge up, see
   bridge's own Icecast serves only the stream: its status pages answer 404.
 - **The stream stops after an update, with `"icecast": "exposed"`** in the bridge's health:
   your own `icecast.xml` has Icecast listening beyond the Mac itself. See **Updating**;
-  `bridge.log` names the listener to change.
+  `bridge.log` names the listener to change. **`"unchecked"`** (from 0.15.2): the bridge
+  couldn't check it (it can't be read, or isn't saved as UTF-8, say), so it doesn't run
+  Icecast either; `bridge.log` says why. Deleting `icecast.xml` fixes both: the bridge
+  writes its own.
 - **Logs:** `~/Library/Application Support/omarock-bridge/log/`.
 
 ## Uninstalling

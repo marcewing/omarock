@@ -71,7 +71,13 @@ struct Config: Decodable {
     }
 
     static func load() throws -> Config {
-        guard let data = try? Data(contentsOf: Paths.config) else { return Config() }
+        // No file: the defaults. One that can't be read isn't the same: it may set listenHost.
+        let data: Data
+        do {
+            data = try Data(contentsOf: Paths.config)
+        } catch CocoaError.fileReadNoSuchFile {
+            return Config()
+        }
         return try JSONDecoder().decode(Config.self, from: data)
     }
 

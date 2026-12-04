@@ -4,7 +4,8 @@ import Foundation
 /// `OmarockBridge --encode RATE [MOUNT]`: s16le stereo PCM on stdin → Ogg FLAC, sent to
 /// our Icecast as the mount's source (IcecastSource), or to stdout if MOUNT is `-`. It ends
 /// when the connection does, and StreamService starts a new one, with new headers. Exits
-/// with Icecast.notOursStatus if something other than our Icecast took the connection.
+/// with Icecast.notOursStatus if something other than our Icecast took the connection, and
+/// Icecast.unconfinedStatus if ours isn't shown to listen on loopback only.
 ///
 /// libFLAC rather than ffmpeg's FLAC encoder for its limit_min_bitrate: a frame is never
 /// all constant subframes, so digital silence costs at least 1 bit a sample (about 6 KB/s)
@@ -28,11 +29,14 @@ enum FlacEncoder {
             out = STDOUT_FILENO
         } else {
             do {
-                let icecast = (try? Config.load())?.icecast ?? Config.homebrew("icecast")
-                out = try IcecastSource.connect(mount: mount, executable: icecast)
+                // Not a default for a config.json that can't be read: that's the bridge's to report.
+                out = try IcecastSource.connect(mount: mount, executable: try Config.load().icecast)
             } catch let error as Icecast.NotOurs {
                 _ = fail("\(error)")
                 return Icecast.notOursStatus
+            } catch let error as Icecast.Unconfined {
+                _ = fail("\(error)")
+                return Icecast.unconfinedStatus
             } catch {
                 return fail("\(error)")
             }

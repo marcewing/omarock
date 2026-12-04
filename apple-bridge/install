@@ -554,6 +554,9 @@ step_health() {
   if health_is icecast exposed; then
     explain "Your own icecast.xml (it has no marker line, so the bridge doesn't rewrite it) has Icecast listening beyond the Mac itself, so the bridge doesn't start it. Give each <listen-socket> <bind-address>127.0.0.1</bind-address>, or delete $support/icecast.xml and the bridge writes its own: the network gets the stream through the bridge. bridge.log names the listener."
     bad "the stream is off until icecast.xml listens on 127.0.0.1 only"
+  elif health_is icecast unchecked; then
+    explain "The bridge couldn't check where Icecast would listen (icecast.xml can't be read, or isn't saved as UTF-8, say), so it doesn't run it. bridge.log says why. Fix that, or delete $support/icecast.xml and the bridge writes its own."
+    bad "the stream is off until the bridge can check icecast.xml"
   elif ! health_true encoding && ! wait_until "Checking the encoder…" 20 health_true encoding; then
     bad "The stream's encoder isn't running: see $support/log/encoder.log and bridge.log"
   else
