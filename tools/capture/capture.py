@@ -6593,10 +6593,12 @@ def setup_scenario(host, output, failures):
     check(host.state()["settingNotes"]["bridgePair"] == {"text": "Paired: the bridge takes omarock's token", "kind": "ok"},
           "opened again: the field says omarock is paired", failures)
     # Icecast on the Mac, as the bridge's health says: another program on its
-    # port, or the user's own icecast.xml listening on the network (bridge
-    # 0.15.1 won't start that one). Each marks the tab with the reason.
+    # port, the user's own icecast.xml listening on the network (bridge 0.15.1
+    # won't start that one), or a check that couldn't finish (0.15.2 doesn't
+    # run Icecast then either). Each marks the tab with the reason.
     for state, reason in (("taken", "Something else on the Mac holds Icecast's port (8000)"),
-                          ("exposed", "Your own icecast.xml on the Mac has Icecast listening beyond the Mac itself")):
+                          ("exposed", "Your own icecast.xml on the Mac has Icecast listening beyond the Mac itself"),
+                          ("unchecked", "The bridge on the Mac couldn't check where Icecast listens")):
         fake_bridge("icecast", {"state": state})
         host.call("close")
         open_settings()

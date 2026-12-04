@@ -407,8 +407,11 @@ front of a scratch Homebrew Icecast on a free port. A user's own `icecast.xml` (
 marker line deleted) isn't rewritten, so one from before 0.15.0 could still have Icecast
 on the network: from 0.15.1 the bridge reads its listeners as Icecast does and runs it
 only on loopback, and stops any Icecast of its own found listening elsewhere (health's
-`"icecast": "exposed"`, a Fix in the settings). `apple-bridge/test-icecast.zsh` checks
-configs that pass and fail, and runs scratch Icecasts to see where they listen.
+`"icecast": "exposed"`, a Fix in the settings). Only a check that finished lets it run
+(0.15.2): a file it can't read, or that isn't UTF-8, and a listing of Icecast's sockets
+that may be incomplete stop it too (`"unchecked"`), and it rewrites only a file that
+isn't there or has its marker. `apple-bridge/test-icecast.zsh` checks configs that pass
+and fail, and runs scratch Icecasts to see where they listen.
 
 It drives the panel with real key presses (QtTest's event injector) and clicks,
 saves screenshots, and fails on any QML warning from the plugin, or if the panel
