@@ -228,6 +228,9 @@ class Bridge:
         # /omarock.ogg for anyone, as before 0.9.0 (POST /v1/fake/secretstream
         # {on} switches it).
         self.secret_stream = False
+        # health's "icecast" (from bridge 0.12.0): left out unless POST
+        # /v1/fake/icecast {state} sets it ("taken", "exposed"; null leaves it out).
+        self.icecast = None
         # Bridge 0.10.0's pairing (API.md, "Pairing"): health's "pairing", and
         # a code that POST /v1/pair trades for the token. POST /v1/fake/pair
         # {code, tries, seconds} opens one as the Mac's installer would ({code:
@@ -589,6 +592,8 @@ class Handler(BaseHTTPRequestHandler):
                 health["pairing"] = True
             if bridge.stream_delay is not None:
                 health["streamDelay"] = bridge.stream_delay
+            if bridge.icecast is not None:
+                health["icecast"] = bridge.icecast
             return self.reply(200, health)
         if url.path == "/v1/pair" and method == "POST" and not bridge.spotify:
             return self.reply(*bridge.claim(body.get("code"), self.headers.get("X-Omarock-Client", ""), self.server.token))
@@ -682,6 +687,9 @@ class Handler(BaseHTTPRequestHandler):
                     return {"ok": True}
                 if path == "fake/secretstream":
                     b.secret_stream = bool(body["on"])
+                    return {"ok": True}
+                if path == "fake/icecast":
+                    b.icecast = body.get("state")
                     return {"ok": True}
                 if path == "fake/streamdelay":
                     b.stream_delay = None if body.get("seconds") is None else float(body["seconds"])

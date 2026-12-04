@@ -348,6 +348,7 @@ Panel {
           : !apple.reachable ? "Can't reach the bridge at " + root.appleBridge
           : apple.tokenRefused ? "The bridge refused omarock's token"
           : apple.health && apple.health.icecast === "taken" ? "Something else on the Mac holds Icecast's port (8000), so the bridge sends it nothing, and can't play: quit it there"
+          : apple.health && apple.health.icecast === "exposed" ? "Your own icecast.xml on the Mac has Icecast listening beyond the Mac itself, so the bridge doesn't start it: give each listen-socket a bind-address of 127.0.0.1, or delete icecast.xml and the bridge writes its own"
           : !apple.healthAuthorized ? "The bridge can't use Apple Music yet" : ""
       },
       sound: { setUp: !!so && so.setUp, update: !!so && so.setUp && !so.upToDate, attention: "" }

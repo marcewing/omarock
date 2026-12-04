@@ -6592,6 +6592,25 @@ def setup_scenario(host, output, failures):
     wait_for(lambda: host.state()["settingNotes"]["bridgePair"]["text"].startswith("Paired: "), "the settled note")
     check(host.state()["settingNotes"]["bridgePair"] == {"text": "Paired: the bridge takes omarock's token", "kind": "ok"},
           "opened again: the field says omarock is paired", failures)
+    # Icecast on the Mac, as the bridge's health says: another program on its
+    # port, or the user's own icecast.xml listening on the network (bridge
+    # 0.15.1 won't start that one). Each marks the tab with the reason.
+    for state, reason in (("taken", "Something else on the Mac holds Icecast's port (8000)"),
+                          ("exposed", "Your own icecast.xml on the Mac has Icecast listening beyond the Mac itself")):
+        fake_bridge("icecast", {"state": state})
+        host.call("close")
+        open_settings()
+        wait_for(lambda: "Apple Music •" in host.state()["settingsTabs"], f"Icecast {state}: the tab marked", timeout=15)
+        s = host.state()
+        check((s["settingsTabTips"].get("Apple Music •") or "").startswith("Apple Music: " + reason)
+              and "appleUpdate:action:Fix…" in s["settingKinds"],
+              f"Icecast {state}: the tab's dot says why, and Fix…: " + str(s["settingsTabTips"]), failures)
+    fake_bridge("icecast", {"state": "running"})
+    host.call("close")
+    open_settings()
+    wait_for(lambda: "Apple Music" in host.state()["settingsTabs"] and "appleUpdate:action:Fix…" not in host.state()["settingKinds"],
+             "Icecast running: the mark gone", timeout=15)
+    fake_bridge("icecast", {"state": None})
     for f, data in before.items():
         if data is None: f.unlink(missing_ok=True)
         else: f.write_bytes(data)
