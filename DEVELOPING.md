@@ -330,6 +330,7 @@ dbus-run-session -- python3 -I spotify/test_mpris.py
 apple-bridge/test-scripts.zsh                           # on a Mac: the bridge scripts
 apple-bridge/test-http.zsh                              # on a Mac: the bridge's HTTP limits
 apple-bridge/test-stream.zsh                            # on a Mac: the stream relay (brew install icecast)
+apple-bridge/test-icecast.zsh                           # on a Mac: your own icecast.xml's listeners (brew install icecast)
 tools/capture/argv-survey capture [out-dir]             # before a release (long)
 OMAROCK_THROWAWAY=yes tools/capture/argv-installer      # in a test VM only
 OMAROCK_THROWAWAY=yes tools/capture/vm-checks           # in a test VM only
@@ -402,7 +403,12 @@ their headers take all its places, the bridge's own source included), so it
 listens on the Mac's loopback only, and port 8000 on the network is the
 bridge's stream relay (`StreamRelay.swift`): the same limits, and only the
 stream's secret mount is passed on. `apple-bridge/test-stream.zsh` runs it in
-front of a scratch Homebrew Icecast on a free port.
+front of a scratch Homebrew Icecast on a free port. A user's own `icecast.xml` (its
+marker line deleted) isn't rewritten, so one from before 0.15.0 could still have Icecast
+on the network: from 0.15.1 the bridge reads its listeners as Icecast does and runs it
+only on loopback, and stops any Icecast of its own found listening elsewhere (health's
+`"icecast": "exposed"`, a Fix in the settings). `apple-bridge/test-icecast.zsh` checks
+configs that pass and fail, and runs scratch Icecasts to see where they listen.
 
 It drives the panel with real key presses (QtTest's event injector) and clicks,
 saves screenshots, and fails on any QML warning from the plugin, or if the panel
