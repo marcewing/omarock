@@ -114,16 +114,35 @@ final class StreamService {
 
     /// For /v1/health: `running` (an Icecast of this account took the last connection),
     /// `starting`, `taken` (something else answers on 127.0.0.1:8000 and gets nothing; see
-    /// Icecast) or `failed` (it can't be started).
+    /// Icecast), `exposed` (icecast.xml, the user's own, listens beyond loopback, so Icecast
+    /// isn't run; from 0.15.1) or `failed` (it can't be started).
     private(set) var icecastState = "starting"
+    /// What's wrong with icecast.xml, as last logged.
+    private var exposure: String?
+    /// icecast.xml's date when an Icecast run with it listened beyond loopback: it isn't
+    /// started again until the file changes.
+    private var exposedConfig: Date?
 
     /// Makes sure our Icecast is the one on 127.0.0.1:8000, then `next`: starts one if the
     /// port is free, uses this account's if one is already there, and while anything else
     /// answers, waits (checking every 5 s) rather than start a second one beside it.
     private func ensureIcecast(then next: @escaping () -> Void) {
         let executable = config.icecast
-        offMain({ Icecast.holder(executable: executable) }) { [self] holder in
+        let child = icecast?.isRunning == true ? icecast?.processIdentifier : nil
+        offMain({ () -> (Icecast.Holder, (pid_t, [UInt16])?) in
+            let holder = Icecast.holder(executable: executable)
+            // Ours, or the one on the port: neither may listen anywhere but loopback.
+            var pids = child.map { [$0] } ?? []
+            if case .ours(let pid) = holder, pid != child { pids.append(pid) }
+            let exposed = pids.lazy.map { ($0, Icecast.exposedPorts(pid: $0)) }.first { !$0.1.isEmpty }
+            return (holder, exposed)
+        }) { [self] holder, exposed in
             guard !stopping else { return }
+            if let (pid, ports) = exposed {
+                icecastIsExposed(pid: pid, ports: ports)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self.ensureIcecast(then: next) }
+                return
+            }
             switch holder {
             case .ours(let pid) where isStale(pid):
                 // Say, one that outlived a bridge before 0.9.0, still on the old addresses and mount.
@@ -143,7 +162,7 @@ final class StreamService {
             case .free:
                 if icecast?.isRunning != true { launchIcecast() }
                 // Give a fresh Icecast a moment to bind, then check it's the one answering.
-                let wait: TimeInterval = icecastState == "failed" ? 5 : 1
+                let wait: TimeInterval = icecastState == "failed" || icecastState == "exposed" ? 5 : 1
                 DispatchQueue.main.asyncAfter(deadline: .now() + wait) { self.ensureIcecast(then: next) }
             case .taken:
                 icecastIsTaken()
@@ -164,7 +183,42 @@ final class StreamService {
         icecastState = "taken"
     }
 
+    /// Stops Icecast `pid`, which listens on `ports` beyond loopback, and keeps it stopped
+    /// until icecast.xml changes.
+    private func icecastIsExposed(pid: pid_t, ports: [UInt16]) {
+        exposedConfig = configDate() ?? .distantPast
+        icecastState = "exposed"
+        let message = "icecast: pid \(pid) listens on port \(ports.map(String.init).joined(separator: ", ")) beyond the Mac itself, as its config says; stopped it. Give each listen-socket <bind-address>127.0.0.1</bind-address> (the network gets the stream through the bridge), or delete icecast.xml and the bridge writes its own"
+        if exposure != message { Log.error(message) }
+        exposure = message
+        kill(pid, SIGTERM)
+    }
+
+    /// Whether Icecast may run with icecast.xml: every listener it declares on loopback,
+    /// and no Icecast run with this version of it found listening beyond.
+    private func configAllowsIcecast() -> Bool {
+        if let exposed = exposedConfig, exposed == configDate() ?? .distantPast { return false }
+        exposedConfig = nil
+        guard let problem = IcecastConfig.exposure() else {
+            if icecastState == "exposed" {
+                Log.info("icecast: icecast.xml listens on loopback only now; starting Icecast")
+                icecastState = "starting"
+            }
+            exposure = nil
+            return true
+        }
+        icecastState = "exposed"
+        if exposure != problem { Log.error("icecast: not started: \(problem)") }
+        exposure = problem
+        return false
+    }
+
+    private func configDate() -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: Paths.icecastConfig.path))?[.modificationDate] as? Date
+    }
+
     private func launchIcecast() {
+        guard configAllowsIcecast() else { return }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: config.icecast)
         process.arguments = ["-c", Paths.icecastConfig.path]
@@ -173,7 +227,7 @@ final class StreamService {
         process.standardError = logFile("icecast.stdout")
         process.terminationHandler = { [weak self] p in
             DispatchQueue.main.async {
-                guard let self, !self.stopping else { return }
+                guard let self, !self.stopping, self.icecastState != "exposed" else { return }
                 Log.error("icecast: exited with status \(p.terminationStatus); restarting in 2 s")
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.launchIcecast() }
             }
@@ -190,8 +244,7 @@ final class StreamService {
 
     /// Whether Icecast `pid` started before icecast.xml's last change, and so runs on an older one.
     private func isStale(_ pid: pid_t) -> Bool {
-        guard let written = (try? FileManager.default.attributesOfItem(atPath: Paths.icecastConfig.path))?[.modificationDate] as? Date
-        else { return false }
+        guard let written = configDate() else { return false }
         var info = proc_bsdinfo()
         let size = Int32(MemoryLayout<proc_bsdinfo>.size)
         guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return false }

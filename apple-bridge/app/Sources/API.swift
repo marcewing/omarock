@@ -262,7 +262,8 @@ final class API {
             "capturing": stream.capturing,
             "encoding": stream.encoderRunning,
             // running, starting, taken (port 8000 answered by something that isn't this
-            // account's Icecast: sent nothing), or failed (from 0.12.0; StreamService).
+            // account's Icecast: sent nothing), exposed (the user's icecast.xml listens
+            // beyond loopback; 0.15.1), or failed (from 0.12.0; StreamService).
             "icecast": stream.icecastState,
             // libFLAC's limit_min_bitrate: silence streams at about 6 KB/s (StreamService).
             "minBitrate": true,

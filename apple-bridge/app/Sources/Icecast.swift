@@ -120,6 +120,13 @@ enum Icecast {
         tcpSockets(pid).contains { $0.state == TSI_S_LISTEN && $0.localPort == port }
     }
 
+    /// The ports `pid` listens on at an address other than loopback (0.15.1): every address,
+    /// or a specific one. An Icecast of the bridge's listens on 127.0.0.1 only; this catches
+    /// a config that says otherwise in a way IcecastConfig.exposure doesn't know.
+    static func exposedPorts(pid: pid_t) -> [UInt16] {
+        tcpSockets(pid).filter { $0.state == TSI_S_LISTEN && !$0.localIsLoopback }.map(\.localPort)
+    }
+
     private struct TCPSocket {
         var state: Int32
         var localPort: UInt16
@@ -144,11 +151,13 @@ enum Icecast {
             let ini = tcp.tcpsi_ini
             // An IPv4 connection to a dual-stack listener is an IPv4 socket once accepted;
             // an IPv6 one may still carry it as ::ffff:127.0.0.1.
+            // ::1 too, for a listener on it.
             func loopback(_ address: in4in6_addr, _ v6: in6_addr) -> Bool {
                 if Int32(ini.insi_vflag) & INI_IPV4 != 0 { return UInt32(bigEndian: address.i46a_addr4.s_addr) >> 24 == 127 }
                 var v6 = v6
                 return withUnsafeBytes(of: &v6) { b in
-                    b[0..<10].allSatisfy { $0 == 0 } && b[10] == 0xFF && b[11] == 0xFF && b[12] == 127
+                    (b[0..<10].allSatisfy { $0 == 0 } && b[10] == 0xFF && b[11] == 0xFF && b[12] == 127)
+                        || (b[0..<15].allSatisfy { $0 == 0 } && b[15] == 1)
                 }
             }
             return TCPSocket(state: tcp.tcpsi_state,

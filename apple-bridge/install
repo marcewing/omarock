@@ -551,7 +551,10 @@ step_health() {
   fi
   if health_true capturing; then ok "it captures its own playback"; else bad "it can't capture its playback yet: the stream will be silent"; fi
 
-  if ! health_true encoding && ! wait_until "Checking the encoder…" 20 health_true encoding; then
+  if health_is icecast exposed; then
+    explain "Your own icecast.xml (it has no marker line, so the bridge doesn't rewrite it) has Icecast listening beyond the Mac itself, so the bridge doesn't start it. Give each <listen-socket> <bind-address>127.0.0.1</bind-address>, or delete $support/icecast.xml and the bridge writes its own: the network gets the stream through the bridge. bridge.log names the listener."
+    bad "the stream is off until icecast.xml listens on 127.0.0.1 only"
+  elif ! health_true encoding && ! wait_until "Checking the encoder…" 20 health_true encoding; then
     bad "The stream's encoder isn't running: see $support/log/encoder.log and bridge.log"
   else
     ok "it streams"

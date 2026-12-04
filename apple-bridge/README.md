@@ -278,7 +278,7 @@ you can open the folder (700): the bridge and the installer keep it that way.
 | --- | --- |
 | `token` | The API token omarock sends (made on first run). |
 | `source.password`, `admin.password`, `relay.password` | Icecast's passwords (made on first run). |
-| `icecast.xml` | Icecast's config, rewritten at each launch. Delete its first comment line to keep your own edits. |
+| `icecast.xml` | Icecast's config, rewritten at each launch. Delete its first comment line to keep your own edits. From bridge 0.15.1 your own must listen on 127.0.0.1 only (each `<listen-socket>` with `<bind-address>127.0.0.1</bind-address>`), or the bridge doesn't start Icecast. |
 | `config.json` | Optional settings (below). |
 | `INSTALLED` | The commit the installed app was built from. |
 | `api.sock` | The bridge's control socket (from 0.14.0): the installer pairs and asks for Apple Music access through it, without the token. Only your account can use it. |
@@ -305,6 +305,12 @@ or `git pull && apple-bridge/app/build.sh --run`. Both wait until nothing is lis
 stream, because restarting the bridge under mpd gives mpd errors until it's back. (They ask
 the running bridge, and one before 0.13.0 can't say, so updating from it restarts right
 away.) `build.sh --run-now` restarts right away.
+
+If you keep your own `icecast.xml` (no marker line) from before bridge 0.15.0, give each
+`<listen-socket>` `<bind-address>127.0.0.1</bind-address>`, or delete the file so the bridge
+writes its own. The network now gets the stream through the bridge, and from 0.15.1 the
+bridge won't start an Icecast that listens anywhere else: health says
+`"icecast": "exposed"`, and `bridge.log` says what to change.
 
 ## 3. The Linux side
 
@@ -401,6 +407,9 @@ For what `./install` says while it sets the bridge up, see
   Fix in omarock's settings): the bridge talks only to its own Icecast, so it sends the
   other one nothing and waits for the port. Stop the other server, or move it. The
   bridge's own Icecast serves only the stream: its status pages answer 404.
+- **The stream stops after an update, with `"icecast": "exposed"`** in the bridge's health:
+  your own `icecast.xml` has Icecast listening beyond the Mac itself. See **Updating**;
+  `bridge.log` names the listener to change.
 - **Logs:** `~/Library/Application Support/omarock-bridge/log/`.
 
 ## Uninstalling
