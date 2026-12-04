@@ -48,9 +48,9 @@ enum Icecast {
     }
 
     /// Who takes a connection to the port. Sends nothing; blocks for up to `timeout`.
-    static func holder(executable: String, port: UInt16 = port, timeout: TimeInterval = 1) -> Holder {
+    static func holder(executable: String, port: UInt16 = port, timeout: TimeInterval = 1, caller: String) -> Holder {
         do {
-            let (fd, pid) = try connect(executable: executable, port: port, timeout: timeout)
+            let (fd, pid) = try connect(executable: executable, port: port, timeout: timeout, caller: caller)
             close(fd)
             return .ours(pid)
         } catch is NotOurs {
@@ -66,7 +66,7 @@ enum Icecast {
     /// that Icecast's pid. Throws NotOurs (the socket closed, nothing sent) when something
     /// else took it, Unconfined when that Icecast isn't shown to listen on loopback only,
     /// and BridgeError when nothing did.
-    static func connect(executable: String, port: UInt16 = port, timeout: TimeInterval = 2) throws -> (Int32, pid_t) {
+    static func connect(executable: String, port: UInt16 = port, timeout: TimeInterval = 2, caller: String) throws -> (Int32, pid_t) {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { throw BridgeError("socket(): \(String(cString: strerror(errno)))") }
         var on: Int32 = 1
@@ -100,8 +100,8 @@ enum Icecast {
         let candidates = processes(executable: executable)
         let deadline = Date().addingTimeInterval(timeout)
         repeat {
-            for pid in candidates where accepted(pid: pid, port: port, from: UInt16(bigEndian: local.sin_port)) {
-                let ports = exposedPorts(pid: pid)
+            for pid in candidates where accepted(pid: pid, port: port, from: UInt16(bigEndian: local.sin_port), caller: caller) {
+                let ports = exposedPorts(pid: pid, caller: caller)
                 guard ports == [] else {
                     close(fd)
                     throw Unconfined(pid: pid, ports: ports)
@@ -133,24 +133,24 @@ enum Icecast {
     }
 
     /// Whether `pid` holds the server end of the connection 127.0.0.1:`from` → 127.0.0.1:`port`.
-    private static func accepted(pid: pid_t, port: UInt16, from: UInt16) -> Bool {
-        (tcpSockets(pid) ?? []).contains { socket in
+    private static func accepted(pid: pid_t, port: UInt16, from: UInt16, caller: String) -> Bool {
+        (tcpSockets(pid, for: "\(caller), accepted") ?? []).contains { socket in
             socket.state == TSI_S_ESTABLISHED && socket.localPort == port && socket.foreignPort == from
                 && socket.localIsLoopback && socket.foreignIsLoopback
         }
     }
 
     /// Whether `pid` listens on `port`.
-    static func listens(pid: pid_t, port: UInt16 = port) -> Bool {
-        (tcpSockets(pid) ?? []).contains { $0.state == TSI_S_LISTEN && $0.localPort == port }
+    static func listens(pid: pid_t, port: UInt16 = port, caller: String) -> Bool {
+        (tcpSockets(pid, for: "\(caller), listens") ?? []).contains { $0.state == TSI_S_LISTEN && $0.localPort == port }
     }
 
     /// The ports `pid` listens on at an address other than loopback (0.15.1): every address,
     /// or a specific one. An Icecast of the bridge's listens on 127.0.0.1 only; this catches
     /// a config that says otherwise in a way IcecastConfig.check doesn't know. Empty only
     /// when the listing was complete; nil when it wasn't (0.15.2).
-    static func exposedPorts(pid: pid_t) -> [UInt16]? {
-        tcpSockets(pid)?.filter { $0.state == TSI_S_LISTEN && !$0.localIsLoopback }.map(\.localPort)
+    static func exposedPorts(pid: pid_t, caller: String) -> [UInt16]? {
+        tcpSockets(pid, for: "\(caller), exposed ports")?.filter { $0.state == TSI_S_LISTEN && !$0.localIsLoopback }.map(\.localPort)
     }
 
     private struct TCPSocket {
@@ -161,23 +161,35 @@ enum Icecast {
         var foreignIsLoopback: Bool
     }
 
+    /// Where an incomplete listing is logged: bridge.log, or the encoder's stderr
+    /// (encoder.log), since only the bridge writes bridge.log.
+    nonisolated(unsafe) static var report: (String) -> Void = { Log.info($0) }
+
     /// Every TCP socket of `pid`, or nil unless the listing is known to be complete
     /// (0.15.2): the process is gone or can't be read, its descriptors filled the buffer
     /// (more may have opened since the size was asked; tried again), or a socket's details
-    /// couldn't be read for any reason but that it has closed since it was listed. One that
-    /// closed wasn't a listener all along, and one opened since, in its place or not, is
-    /// after this listing, as for any listing; the next check sees it.
-    private static func tcpSockets(_ pid: pid_t) -> [TCPSocket]? {
+    /// couldn't be read for any reason, a socket that closed since it was listed (EBADF)
+    /// included. Each nil is logged with its reason and `caller`, so a refusal that's
+    /// otherwise silent (the relay's 503, the listener count) leaves a trace.
+    private static func tcpSockets(_ pid: pid_t, for caller: String) -> [TCPSocket]? {
+        func incomplete(_ reason: String) -> [TCPSocket]? {
+            report("icecast: listing incomplete, pid \(pid), for \(caller): \(reason)")
+            return nil
+        }
+        func failure(_ call: String) -> String { "\(call) failed (\(String(cString: strerror(errno))))" }
         let stride = MemoryLayout<proc_fdinfo>.stride
+        var count = 0
         for _ in 0..<4 {
+            errno = 0
             let size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
-            guard size > 0 else { return nil }
+            guard size > 0 else { return incomplete(failure("proc_pidinfo size")) }
             // Room for more than asked for: a full buffer may have been cut short.
             let capacity = Int(size) / stride + 64
             var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: capacity)
+            errno = 0
             let got = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &fds, Int32(capacity * stride))
-            guard got > 0 else { return nil }
-            let count = Int(got) / stride
+            guard got > 0 else { return incomplete(failure("proc_pidinfo list")) }
+            count = Int(got) / stride
             guard count < capacity else { continue }
             var sockets: [TCPSocket] = []
             for fd in fds.prefix(count) where fd.proc_fdtype == PROX_FDTYPE_SOCKET {
@@ -185,14 +197,16 @@ enum Icecast {
                 let size = Int32(MemoryLayout<socket_fdinfo>.size)
                 errno = 0
                 let read = proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDSOCKETINFO, &info, size)
-                if read <= 0, errno == EBADF { continue }
-                guard read == size else { return nil }
+                if read <= 0, errno == EBADF { return incomplete("EBADF on fd \(fd.proc_fd)") }
+                guard read == size else {
+                    return incomplete("short proc_pidfdinfo read on fd \(fd.proc_fd), \(read) of \(size) bytes (\(errno == 0 ? "no errno" : String(cString: strerror(errno))))")
+                }
                 guard info.psi.soi_kind == SOCKINFO_TCP else { continue }
                 sockets.append(tcpSocket(info))
             }
             return sockets
         }
-        return nil
+        return incomplete("buffer still full after 4 tries (\(count) descriptors)")
     }
 
     private static func tcpSocket(_ info: socket_fdinfo) -> TCPSocket {
@@ -218,9 +232,9 @@ enum Icecast {
 
     /// GET `path` from our Icecast with the admin password: the status code and body.
     /// Blocking (up to a few seconds), so off the main thread.
-    static func admin(_ path: String, executable: String, port: UInt16 = port) throws -> (Int, String) {
+    static func admin(_ path: String, executable: String, port: UInt16 = port, caller: String) throws -> (Int, String) {
         let password = try Secrets.adminPassword()
-        let (fd, _) = try connect(executable: executable, port: port)
+        let (fd, _) = try connect(executable: executable, port: port, caller: caller)
         defer { close(fd) }
         var timeout = timeval(tv_sec: 2, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
@@ -256,7 +270,7 @@ enum IcecastSource {
     /// A socket to our Icecast (Icecast.connect) that it has taken as the mount's source.
     static func connect(mount: String, executable: String, port: UInt16 = Icecast.port) throws -> Int32 {
         let password = try Secrets.sourcePassword()
-        let (fd, _) = try Icecast.connect(executable: executable, port: port)
+        let (fd, _) = try Icecast.connect(executable: executable, port: port, caller: "source")
         var on: Int32 = 1
         // Each page goes out as it's written.
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, socklen_t(MemoryLayout<Int32>.size))

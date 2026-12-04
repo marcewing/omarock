@@ -59,7 +59,7 @@ final class StreamRelay {
         var timeout = timeval(tv_sec: 30, tv_usec: 0)
         // A listener that stops reading for this long is dropped.
         setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-        guard let (icecast, _) = try? Icecast.connect(executable: executable, port: port) else {
+        guard let (icecast, _) = try? Icecast.connect(executable: executable, port: port, caller: "relay join") else {
             let body = #"{"error":"The stream isn't running."}"#
             _ = writeAll(client, Array(("HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json; charset=utf-8\r\n"
                 + "Content-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n" + body).utf8))

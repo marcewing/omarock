@@ -136,7 +136,8 @@ final class StreamService {
         offMain({ () -> (Icecast.Holder, [UInt16]??) in
             // The one on the port is checked by Icecast.connect (unconfined); our own child,
             // wherever it listens, here. Each must be shown to listen on loopback alone.
-            (Icecast.holder(executable: executable), child.map { Icecast.exposedPorts(pid: $0) })
+            (Icecast.holder(executable: executable, caller: "ensureIcecast"),
+             child.map { Icecast.exposedPorts(pid: $0, caller: "ensureIcecast, our child") })
         }) { [self] holder, childPorts in
             guard !stopping else { return }
             if let child, let ports = childPorts, ports != [], icecast?.processIdentifier == child, icecast?.isRunning == true {
@@ -287,7 +288,7 @@ final class StreamService {
     private func killStaleSource(then next: @escaping () -> Void) {
         let path = "/admin/killsource?mount=\(mount)"
         let executable = config.icecast
-        offMain({ Result { try Icecast.admin(path, executable: executable) } }) { [self] result in
+        offMain({ Result { try Icecast.admin(path, executable: executable, caller: "stale source") } }) { [self] result in
             switch result {
             // 200 with "Source Removed" if there was one; 400 if the mount was free.
             case .success(let (status, body)) where status == 200 && body.contains("Removed"):
@@ -302,10 +303,10 @@ final class StreamService {
     }
 
     /// An admin page from our Icecast (Icecast.admin), or nil: not 200, or not our Icecast.
-    func icecastAdmin(_ path: String) async -> String? {
+    func icecastAdmin(_ path: String, caller: String) async -> String? {
         let executable = config.icecast
         return await withCheckedContinuation { continuation in
-            offMain({ Result { try Icecast.admin(path, executable: executable) } }) { [self] result in
+            offMain({ Result { try Icecast.admin(path, executable: executable, caller: caller) } }) { [self] result in
                 switch result {
                 case .success(let (status, body)):
                     icecastIsOurs()
@@ -322,7 +323,7 @@ final class StreamService {
     /// didn't answer). The mount is hidden (and Icecast serves no status pages); /admin/stats
     /// (admin password) still reports them. For ListenerWatch and /v1/health.
     func listeners() async -> Int? {
-        guard icecastState == "running", let xml = await icecastAdmin("/admin/stats") else { return nil }
+        guard icecastState == "running", let xml = await icecastAdmin("/admin/stats", caller: "listener count") else { return nil }
         // <source mount="/omarock-SECRET.ogg">…<listeners>N</listeners>…</source>
         guard let source = xml.range(of: "<source mount=\"\(mount)\">") else { return 0 }  // no source: nobody hears it
         let rest = xml[source.upperBound...]

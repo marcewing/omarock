@@ -28,6 +28,7 @@ enum FlacEncoder {
         if mount == "-" {
             out = STDOUT_FILENO
         } else {
+            Icecast.report = { FileHandle.standardError.write(Data("omarock bridge --encode: \($0)\n".utf8)) }
             do {
                 // Not a default for a config.json that can't be read: that's the bridge's to report.
                 out = try IcecastSource.connect(mount: mount, executable: try Config.load().icecast)

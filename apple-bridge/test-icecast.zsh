@@ -45,16 +45,16 @@ case "prepare":
     try! IcecastConfig.prepare(listenHost: nil, icecast: args[2])
     print(say(IcecastConfig.check()))
 case "ports":
-    print(Icecast.exposedPorts(pid: pid_t(args[2])!).map { $0.sorted().map(String.init).joined(separator: " ") } ?? "nil")
+    print(Icecast.exposedPorts(pid: pid_t(args[2])!, caller: "test").map { $0.sorted().map(String.init).joined(separator: " ") } ?? "nil")
 case "config":
     do { print("ok \(try Config.load().icecast)") } catch { print("error") }
 case "holder":
-    print(Icecast.holder(executable: args[2], port: UInt16(args[3])!))
+    print(Icecast.holder(executable: args[2], port: UInt16(args[3])!, caller: "test"))
 case "listings":
     let pid = pid_t(args[2])!, port = UInt16(args[4])!
     var (complete, unknown, wrong) = (0, 0, 0)
     for _ in 0..<Int(args[3])! {
-        switch Icecast.exposedPorts(pid: pid) {
+        switch Icecast.exposedPorts(pid: pid, caller: "test") {
         case nil: unknown += 1
         case let ports? where ports.contains(port): complete += 1
         default: wrong += 1
