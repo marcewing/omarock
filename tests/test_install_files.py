@@ -444,6 +444,8 @@ def access(tmp):
     check("omarock-account music-folder: mpd.conf's ACL comes with it",
           r.returncode == 0 and f'"{home}/Tunes"' in mconf.read_text() and getfacl(mconf) == before,
           r.stdout + r.stderr + getfacl(mconf))
+    check("omarock-account music-folder: mpd is asked to read it where omarock reaches mpd (its socket setting)",
+          f"{home}/.mpd/socket -q update" in h.log("mpc.log"), h.log("mpc.log"))
 
 
 def exchanged(tmp, shim):

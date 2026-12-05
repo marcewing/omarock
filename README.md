@@ -557,7 +557,8 @@ why: a Soloist build getting old, say). A change saves at once.
 
 A few are in the file only, for when you know you need them:
 - `socket`, mpd's unix socket (default `$XDG_RUNTIME_DIR/mpd/socket`).
-  `./install` sets it when your mpd already listens somewhere else.
+  `./install` sets it when your mpd already listens somewhere else. The panel,
+  the tools and omarock-spotify all reach mpd there.
 - `appleBridge` and `appleStream`, the Apple Music bridge's address and its
   stream's, in place of `~/.config/omarock/apple.json`'s (`./install apple-music`
   writes that).

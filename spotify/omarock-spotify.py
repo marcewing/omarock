@@ -46,13 +46,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import soloist_ws  # noqa: E402
 import spotify_web  # noqa: E402
 
-VERSION = "0.3.8"
+VERSION = "0.3.9"
 SOLOIST_PORT = 8731
 SOLOIST_DATA = Path.home() / ".local/share/omarock-soloist"
 # omarock's sound output (audio/, ./install sound): Soloist plays into it
 # while it's set up (its unit decides as it starts).
 BUS_CONF = Path.home() / ".local/share/omarock/audio/omarock-bus.conf"
-MPD_SOCKET = Path(os.environ.get("XDG_RUNTIME_DIR", "/run/user/1000")) / "mpd/socket"
+SETTINGS = Path.home() / ".config/omarock/settings.json"
 SIGN_IN_DAYS = 182
 # What the panel is given: each name or text at most TEXT_MOST characters
 # (Spotify's longest are a few hundred), a list in one at most LIST_MOST
@@ -467,11 +467,24 @@ class Soloist:
 
 # ---------- mpd: one player at a time ----------
 
+def mpd_socket():
+    """Where omarock reaches mpd: its socket setting (./install sets it when
+    mpd listens elsewhere), else mpd's socket in the runtime folder."""
+    try:
+        with open(SETTINGS) as f:
+            path = json.load(f).get("socket")
+        if isinstance(path, str) and path:
+            return os.path.expanduser(path)
+    except (OSError, ValueError, AttributeError):
+        pass
+    return os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/run/user/%d" % os.getuid(), "mpd/socket")
+
+
 def mpd_command(lines):
     """Send commands to mpd on a short connection; returns the reply lines."""
     with socket.socket(socket.AF_UNIX) as s:
         s.settimeout(5)
-        s.connect(str(MPD_SOCKET))
+        s.connect(mpd_socket())
         f = s.makefile("rwb")
         f.readline()
         out = []
@@ -521,7 +534,7 @@ def watch_mpd(soloist):
     while True:
         try:
             with socket.socket(socket.AF_UNIX) as s:
-                s.connect(str(MPD_SOCKET))
+                s.connect(mpd_socket())
                 f = s.makefile("rwb")
                 f.readline()
                 last = None

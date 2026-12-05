@@ -102,6 +102,7 @@ def main():
     paced()
     bounded()
     artwork()
+    mpd_found()
     print("all passed" if not failures else "FAILED: " + ", ".join(failures))
     sys.exit(1 if failures else 0)
 
@@ -882,6 +883,32 @@ def artwork():
     check("artwork: the largest https image, never a file:// or data: one",
           service.artwork(images) == {"url": "https://i.scdn.co/image/b", "width": 640}, repr(service.artwork(images)))
     check("artwork: none when none is https", service.artwork(images[:3]) is None, repr(service.artwork(images[:3])))
+
+
+def mpd_found():
+    """mpd is reached where omarock reaches it: the socket setting first."""
+    import os
+    import tempfile
+    real, env = service.SETTINGS, os.environ.get("XDG_RUNTIME_DIR")
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            service.SETTINGS = Path(tmp) / "settings.json"
+            os.environ["XDG_RUNTIME_DIR"] = tmp + "/run"
+            check("no settings: mpd's socket in the runtime folder", service.mpd_socket() == tmp + "/run/mpd/socket",
+                  service.mpd_socket())
+            service.SETTINGS.write_text('{"socket": "~/.mpd/socket"}')
+            check("the socket setting, ~ expanded", service.mpd_socket() == os.path.expanduser("~/.mpd/socket"),
+                  service.mpd_socket())
+            service.SETTINGS.write_text('{"socket": ')
+            del os.environ["XDG_RUNTIME_DIR"]
+            check("settings that don't parse, no runtime folder: this account's",
+                  service.mpd_socket() == "/run/user/%d/mpd/socket" % os.getuid(), service.mpd_socket())
+        finally:
+            service.SETTINGS = real
+            if env is None:
+                os.environ.pop("XDG_RUNTIME_DIR", None)
+            else:
+                os.environ["XDG_RUNTIME_DIR"] = env
 
 if __name__ == "__main__":
     main()

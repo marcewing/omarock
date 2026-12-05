@@ -304,10 +304,14 @@ sys.stdout.buffer.write(before.encode() + b"\0" + "".join(lines).encode())
 EOF
     ) || { [[ -z $why ]] || echo "omarock-account: $why" >&2; exit 1; }
     systemctl --user restart mpd || exit 1
-    # mpd reads the new folder once it answers again.
-    socket=${XDG_RUNTIME_DIR:-/run/user/$UID}/mpd/socket
+    # mpd reads the new folder once it answers again, where omarock reaches it:
+    # its socket setting, if ./install found mpd elsewhere.
+    socket=$(jq -r '.socket // empty' "$config/settings.json" 2>/dev/null)
+    socket=${socket/#\~/$HOME}
+    socket=${socket:-${XDG_RUNTIME_DIR:-/run/user/$UID}/mpd/socket}
     for _ in $(seq 40); do MPD_HOST=$socket mpc status >/dev/null 2>&1 && break; sleep 0.5; done
-    MPD_HOST=$socket mpc -q update ;;
+    MPD_HOST=$socket mpc -q update \
+      || { echo "omarock-account: mpd.conf has the new folder and mpd restarted, but mpd doesn't answer on $socket to read it: mpc update, once it does" >&2; exit 1; } ;;
   -h|--help|help|"") sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
   *) echo "omarock-account: no such account: $1 (try --help)" >&2; exit 2 ;;
 esac
