@@ -253,8 +253,7 @@ Item {
     }
     root.titleVotes = all
     if (root.cacheDir === "") return
-    titlesWriter.feed(["sh", "-c", 'umask 077; mkdir -p "$1" && cat > "$1/radio-titles.json.new.$$" && mv "$1/radio-titles.json.new.$$" "$1/radio-titles.json"',
-      "sh", root.cacheDir], JSON.stringify(all))
+    titlesWriter.replaceFile(root.cacheDir, "radio-titles.json", JSON.stringify(all))
   }
   StdinProcess {
     id: titlesWriter
@@ -527,8 +526,7 @@ Item {
     })
     root.cached = { text: root.areaText.trim(), legacy: root.legacyArea, zone: root.timeZone, area: root.area, stations: stations,
       made: root.localMade }
-    cacheWriter.feed(["sh", "-c", 'umask 077; mkdir -p "$1" && cat > "$1/radio-local.json.new" && mv "$1/radio-local.json.new" "$1/radio-local.json"',
-      "sh", root.cacheDir], JSON.stringify(root.cached))
+    cacheWriter.replaceFile(root.cacheDir, "radio-local.json", JSON.stringify(root.cached))
   }
   StdinProcess {
     id: cacheWriter

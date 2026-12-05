@@ -19,6 +19,21 @@ Job {
     root.running = true
   }
 
+  // A file of omarock's (name, in the folder dir) replaced by text, yours
+  // alone: written into a new file beside it, whose name no one can have
+  // put a link at (mktemp), then moved into its place. Whatever stops it
+  // leaves nothing behind.
+  readonly property string replaceScript: [
+    'umask 077',
+    'mkdir -p -- "$1" && tmp=$(mktemp -- "$1/$2.XXXXXX") || exit 1',
+    'trap \'rm -f -- "$tmp"; exit 1\' HUP INT TERM',
+    'cat >"$tmp" && mv -T -- "$tmp" "$1/$2" && exit 0',
+    'rm -f -- "$tmp"; exit 1'
+  ].join("\n")
+  function replaceFile(dir, name, text) {
+    root.feed(["sh", "-c", root.replaceScript, "sh", dir, name], text)
+  }
+
   onStarted: {
     write(root.input)
     root.input = ""

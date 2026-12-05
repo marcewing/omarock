@@ -340,6 +340,7 @@ def scenarios(host, output, socket_path, command_log, failures):
     fresh_start_scenario(host, socket_path, failures)
     late_config_scenario(host, failures)
     private_files_scenario(host, failures)
+    staging_scenario(host, failures)
     teardown_scenario(host, socket_path, failures)
 
 
@@ -7499,6 +7500,44 @@ def private_files_scenario(host, failures):
     check(not opened(), "nothing the panel wrote is open to others: " + repr(opened()), failures)
 
 
+def staging_scenario(host, failures):
+    """The radio's and Time Machine's caches are written into a new file of
+    their own, at a name no one can know ahead (mktemp), then moved into
+    place: a link put at a name the panel once used (FILE.new) leads
+    nowhere it writes (the release review: a link there had the cache
+    written into whatever it pointed at)."""
+    home = Path(host.env["HOME"])
+    cache = home / ".cache/omarock"
+    (cache / "charts").mkdir(parents=True, exist_ok=True)
+    planted = [cache / "radio-local.json.new", cache / "charts/1999.json.new"]
+    victims = [home / ("victim-" + p.name) for p in planted]
+    for link, victim in zip(planted, victims):
+        victim.write_text("keep\n")
+        victim.chmod(0o644)
+        link.unlink(missing_ok=True)
+        link.symlink_to(victim)
+    written = [cache / "radio-local.json", cache / "radio-titles.json", cache / "charts/1999.json"]
+    for f in written: f.unlink(missing_ok=True)
+    try:
+        wait_for(lambda: host.call("writeCaches") == "ok", "the radio's area found")
+        try:
+            wait_for(lambda: all(f.is_file() for f in written), "the caches written", timeout=10)
+        except RuntimeError:
+            pass
+        host.settle(1)
+        check(all(f.is_file() and not f.is_symlink() and f.stat().st_mode & 0o777 == 0o600 for f in written),
+              "the caches written, as files of their own, 600: " + repr([(f.name, f.is_file() and not f.is_symlink())
+                                                                      for f in written]), failures)
+        check(all(v.read_text() == "keep\n" and v.stat().st_mode & 0o777 == 0o644 for v in victims),
+              "a link at an old staging name: what it points to is left as it is: "
+              + repr([(v.name, v.read_text()) for v in victims]), failures)
+        left = sorted(p.name for d in (cache, cache / "charts") for p in d.iterdir()
+                      if p not in planted and p not in written and ".json." in p.name)
+        check(not left, "nothing left beside them: " + repr(left), failures)
+    finally:
+        for p in planted + victims: p.unlink(missing_ok=True)
+
+
 def fake_soloist_download(archive):
     """Soloist's download as Spotify's archive has it, but with a stand-in in
     it (soloist-standin.c), never Soloist itself: built now, so it's fresh."""
@@ -8472,6 +8511,7 @@ def main():
                             elif name == "fresh-start": fresh_start_scenario(host, socket_path, failures)
                             elif name == "late-config": late_config_scenario(host, failures)
                             elif name == "private-files": private_files_scenario(host, failures)
+                            elif name == "staging": staging_scenario(host, failures)
                             elif name == "guarded-fields": guarded_fields_scenario(host, output, failures)
                             elif name == "sources-switch": sources_switch_scenario(host, socket_path, failures)
                             elif name == "settings": settings_scenario(host, output, failures)

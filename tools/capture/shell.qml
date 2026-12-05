@@ -883,6 +883,17 @@ ShellRoot {
       else c.http.curl = program || "curl"
       return "ok"
     }
+    // The caches the radio and Time Machine write, written now: the radio's
+    // local stations and what it learned of a made-up station's titles, and
+    // a chart (1999.json).
+    function writeCaches(): string {
+      var radio = host.panel.clients.radio, charts = host.panel.clients.charts
+      if (!radio.area) return "no area"
+      radio.writeCache()
+      radio.addTitleVotes("harness-station", { artist: 1, title: 0, show: 0 })
+      charts.writeCache("1999.json", { page: "", chart: [] })
+      return "ok"
+    }
     // Destroy the widget, panel and all.
     function unload(): void { widgetLoader.source = "" }
     // As a plugin reload does (the shell's reload of any plugin): the widget,
