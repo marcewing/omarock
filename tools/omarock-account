@@ -135,8 +135,8 @@ import json, sys
 try:
     with open(sys.argv[1]) as f: login = json.load(f)
 except FileNotFoundError: login = {}
-except Exception: sys.exit("omarock-account: %s isn't valid JSON: fix it or move it aside" % sys.argv[1])
-if not isinstance(login, dict): sys.exit("omarock-account: %s isn't valid JSON: fix it or move it aside" % sys.argv[1])
+except Exception: login = None
+if not isinstance(login, dict): sys.exit("omarock-account: %s isn'"'"'t valid JSON: fix it or move it aside" % sys.argv[1])
 login[sys.argv[2]] = sys.stdin.read()
 print(json.dumps({"username": login.get("username", ""), "password": login.get("password", "")}))' "$sxm" "$field") || exit 1
     printf '%s\n' "$json" | write_private "$sxm" && restart omarock-sxm ;;
