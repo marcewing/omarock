@@ -61,6 +61,9 @@ mpd.conf), and restarts Spotify's player (if you have it) to play into the bus.
    Then set the bus's volume (`tools/omarock-volume 40`, say) and
    `systemctl --user restart mpd`. Check: `mpc outputs` shows "omarock", and
    `pw-link -l` shows `mpd.omarock` going into `omarock`.
+4. **If you have Spotify,** restart its player, which picks its output as it
+   starts: `systemctl --user restart omarock-soloist`. Until then it plays
+   into your default output, and the guard cuts that, so Spotify is silent.
 
 omarock finds the bus by itself: its knob, `+` and `-` then set the bus's volume.
 
