@@ -12,6 +12,10 @@ Wants=omarock-soloist.service
 ExecStart=/usr/bin/python3 -I %h/.local/share/omarock/spotify/omarock-spotify.py
 Restart=on-failure
 RestartSec=5
+# One that keeps failing (its port held, say) is tried less and less often,
+# up to every 5 minutes, not every 5 s for ever; it comes back once it can.
+RestartSteps=5
+RestartMaxDelaySec=5min
 
 [Install]
 WantedBy=default.target

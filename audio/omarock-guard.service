@@ -11,6 +11,10 @@ BindsTo=pipewire.service
 ExecStart=/usr/bin/python3 -I %h/.local/share/omarock/audio/omarock-guard.py
 Restart=always
 RestartSec=2
+# One that keeps failing is tried less often, but never more than 10 s
+# apart: while it's away, a link made by hand isn't cut.
+RestartSteps=3
+RestartMaxDelaySec=10s
 
 [Install]
 WantedBy=pipewire.service

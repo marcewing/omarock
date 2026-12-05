@@ -35,6 +35,10 @@ ExecStart=/usr/bin/bash -c 'key=%h/.config/omarock/soloist-key; [ -s "$$key" ] |
 Restart=on-failure
 RestartSec=5
 RestartPreventExitStatus=10 78 79
+# One that keeps failing is tried less and less often, up to every 5
+# minutes, not every 5 s for ever (each start hashes Soloist again).
+RestartSteps=5
+RestartMaxDelaySec=5min
 UMask=0077
 
 [Install]

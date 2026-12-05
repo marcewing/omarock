@@ -10,6 +10,10 @@ BindsTo=pipewire.service
 ExecStart=/usr/bin/pipewire -c %h/.local/share/omarock/audio/omarock-bus.conf
 Restart=on-failure
 RestartSec=2
+# One that keeps failing is tried less and less often, up to every minute
+# (silent meanwhile, as it is while its output is away).
+RestartSteps=5
+RestartMaxDelaySec=1min
 
 [Install]
 WantedBy=pipewire.service

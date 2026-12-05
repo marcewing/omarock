@@ -9,6 +9,11 @@ Description=omarock SiriusXM: live channels as streams for mpd (127.0.0.1:8720)
 ExecStart=%h/.local/share/omarock/sxm-venv/bin/python %h/.local/share/omarock/sxm/omarock-sxm.py
 Restart=on-failure
 RestartSec=5
+# One that keeps failing (its port held, a venv a Python upgrade broke) is
+# tried less and less often, up to every 5 minutes, not every 5 s for ever;
+# it comes back once it can.
+RestartSteps=5
+RestartMaxDelaySec=5min
 # It only serves streams; mpd plays them. Keep it to itself.
 NoNewPrivileges=yes
 PrivateTmp=yes
