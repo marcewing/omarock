@@ -336,6 +336,7 @@ def scenarios(host, output, socket_path, command_log, failures):
     host.call("close")
     # Last, as it unloads the widget.
     settings_scenario(host, output, failures)
+    held_enter_scenario(host, failures)
     setup_scenario(host, output, failures)
     sources_switch_scenario(host, socket_path, failures)
     fresh_start_scenario(host, socket_path, failures)
@@ -6893,6 +6894,57 @@ def settings_scenario(host, output, failures):
     sxm_login.unlink()
 
 
+def held_enter_scenario(host, failures):
+    """A held Enter confirms nothing (the release review: its repeats cleared
+    the history, signed out of Spotify or changed the music folder without
+    the dialog being read). The confirm dialog takes Enter only once the
+    Enter that opened it has been let go; a press while it's held is as its
+    repeats reach the panel."""
+    home = Path(host.env["HOME"])
+    file = home / ".local/share/omarock/history.jsonl"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(json.dumps({"at": int(time.time() * 1000), "source": "local", "title": "Kept", "artist": "Someone",
+                                "file": "kept.mp3"}) + "\n")
+    host.call("settings", "{}")
+    host.call("open")
+    wait_for(lambda: host.state()["opened"], "open")
+    host.call("press", ",")
+    wait_for(lambda: host.state()["settingsOpen"] and host.state()["settingsRows"], "settings open")
+    try:
+        settings_cursor_to(host, "historyClear")
+        host.call("keyDown", "Return")
+        wait_for(lambda: host.state()["confirmOpen"], "asked before clearing")
+        host.call("keyDown", "Return")
+        host.call("keyDown", "Return")
+        host.settle(.5)
+        check(host.state()["confirmOpen"] and file.exists(), "Enter held on Clear…: asked, and its repeats clear nothing", failures)
+        host.call("keyUp", "Return")
+        host.call("press", "Return")
+        wait_for(lambda: not file.exists(), "cleared")
+        check(host.state()["notice"] == "History cleared", "let go, then Enter: cleared: " + host.state()["notice"], failures)
+
+        # The music folder: Enter in its field opens the dialog a moment later.
+        settings_cursor_to(host, "musicFolder")
+        host.call("press", "Return")
+        wait_for(lambda: host.state()["settingsEditing"] == "musicFolder", "editing the folder")
+        host.call("typeKeys", "/elsewhere")
+        host.call("keyDown", "Return")
+        wait_for(lambda: host.state()["confirmOpen"], "asked first")
+        host.call("keyDown", "Return")
+        host.settle(.5)
+        s = host.state()
+        check(s["confirmOpen"] and s["confirmFolder"].endswith("/elsewhere") and "music folder" not in s["notice"],
+              "Enter held on a new music folder: asked, and its repeats change nothing: " + repr(s["notice"]), failures)
+        host.call("keyUp", "Return")
+        host.call("press", "Escape")
+        wait_for(lambda: not host.state()["confirmOpen"], "kept")
+    finally:
+        host.call("keyUp", "Return")
+        host.call("press", "Escape")
+        host.call("close")
+        file.unlink(missing_ok=True)
+
+
 def sources_switch_scenario(host, socket_path, failures):
     """The sources beyond local music are opt-in settings, which enable them
     and their buttons. Off: no button, and its service isn't
@@ -8596,6 +8648,7 @@ def main():
                             elif name == "guarded-fields": guarded_fields_scenario(host, output, failures)
                             elif name == "sources-switch": sources_switch_scenario(host, socket_path, failures)
                             elif name == "settings": settings_scenario(host, output, failures)
+                            elif name == "held-enter": held_enter_scenario(host, failures)
                             elif name == "setup": setup_scenario(host, output, failures)
                             elif name == "apple-idle": apple_idle_scenario(host, socket_path, failures)
                             elif name == "heard": heard_scenario(host, socket_path, failures)

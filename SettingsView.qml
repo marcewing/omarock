@@ -52,6 +52,9 @@ Rectangle {
   signal closeRequested()
   // An edit ended (saved or dropped): the keys go back to the panel.
   signal editFinished()
+  // Enter, which ended an edit, is down (the panel's confirm dialog waits
+  // for it to be let go).
+  signal enterPressed()
   // A word for the panel to say (a paste a field turned down).
   signal noticeRequested(string text)
 
@@ -568,6 +571,7 @@ Rectangle {
                     // folder shows mpd's until mpd has changed it.
                     if (editor.password || rowItem.row.type === "pair") editor.text = ""
                     else if (rowItem.row.type === "folder") editor.text = editor.shown
+                    root.enterPressed()
                     event.accepted = true
                   } else if (event.key === Qt.Key_Escape) {
                     editor.text = editor.shown

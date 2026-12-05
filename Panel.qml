@@ -240,6 +240,15 @@ Panel {
     if (!root.hovering) root.keyPointer = root.pointerOnCard()
   }
   property bool returnPressed: false
+  // An Enter that's down, known until the confirm dialog it may open (Clear
+  // the history, Sign out, a new music folder) has opened: that dialog takes
+  // Enter only once it's let go, so a held Enter's repeats can't confirm
+  // what was never read.
+  property bool enterHeld: false
+  function holdEnter() {
+    root.enterHeld = true
+    Qt.callLater(function() { if (!root.confirmOpen) root.enterHeld = false })
+  }
   property string notice: ""
   property string localCoverUrl: ""
   property string coverDirectory: ""
@@ -4413,7 +4422,13 @@ Panel {
         else if (dx > 0) root.openCursorRow()
         else root.goBack()
       }
-      onReturnRequested: root.returnPressed = true
+      onReturnRequested: {
+        root.returnPressed = true
+        root.holdEnter()
+      }
+      Keys.onReleased: function(event) {
+        if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !event.isAutoRepeat) root.enterHeld = false
+      }
       onActivateRequested: {
         var enter = root.returnPressed
         root.returnPressed = false
@@ -4550,6 +4565,7 @@ Panel {
         onFolderRequested: function(path) { root.askMusicFolder(path) }
         onCloseRequested: root.closeSettings()
         onEditFinished: keyCatcher.forceActiveFocus()
+        onEnterPressed: root.holdEnter()
         onNoticeRequested: function(text) { root.say(text) }
       }
 
@@ -4611,15 +4627,27 @@ Panel {
         onConfirmed: root.acceptConfirm()
         onOpenedChanged: if (opened) {
           selectedIndex = 1
+          confirmKeys.armed = !root.enterHeld
           confirmKeys.forceActiveFocus()
         }
       }
 
-      // The dialog's keys: Enter, Esc, ← → and Tab; it swallows the rest.
+      // The dialog's keys: Enter, Esc, ← → and Tab; it swallows the rest. A
+      // held key's repeats do nothing, and Enter confirms only once the Enter
+      // that opened the dialog has been let go (armed).
       Item {
         id: confirmKeys
+        property bool armed: true
         Keys.onPressed: function(event) {
-          confirmDialog.handleKey(event)
+          var enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+          if (!event.isAutoRepeat && (confirmKeys.armed || !enter)) confirmDialog.handleKey(event)
+          event.accepted = true
+        }
+        Keys.onReleased: function(event) {
+          if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !event.isAutoRepeat) {
+            confirmKeys.armed = true
+            root.enterHeld = false
+          }
           event.accepted = true
         }
       }

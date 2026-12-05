@@ -387,6 +387,14 @@ ShellRoot {
         : keyboard.keyClickChar(key, modifiers, -1)
       return done ? "ok" : "no window"
     }
+    // A key pressed and held (keyDown), or let go (keyUp): a press again
+    // while it's held is as a held key's repeats reach a window.
+    function keyDown(name: string): string {
+      return keyboard.keyPress(host.keyNames[name], Qt.NoModifier, -1) ? "ok" : "no window"
+    }
+    function keyUp(name: string): string {
+      return keyboard.keyRelease(host.keyNames[name], Qt.NoModifier, -1) ? "ok" : "no window"
+    }
     // Every text input in the panel's windows (the popup, the keys window,
     // the setup window) and the bar, shown or not: [{ window, name,
     // readOnly, guarded, shown }].
