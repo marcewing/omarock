@@ -8,7 +8,9 @@ import SwiftUI
 /// GET /v1/artwork/{source}/{kind}/{id}?w=&h=&k=: JPEGs for artwork only MusicKit can open
 /// (library-only items have local musicKit:// artwork). omarock loads these with a QML
 /// Image, which can't send the bearer header, so each URL carries its own key:
-/// k = the first 16 hex digits of HMAC-SHA256(token, "{source}/{kind}/{id}").
+/// k = the first 16 hex digits of HMAC-SHA256(token, "{source}/{kind}/{id}"). w and h
+/// aren't under k, so they're rounded up to a few sizes, and what's rendered is kept within
+/// a budget (ArtworkCache, 0.17.0).
 @MainActor
 final class ArtworkServer {
     /// Templates start with this. API puts http://{the request's Host} in its place as it
@@ -16,7 +18,7 @@ final class ArtworkServer {
     nonisolated static let base = "http://omarock-bridge.invalid"
 
     private let key: SymmetricKey
-    private let cache = Paths.support.appendingPathComponent("artwork-cache")
+    private let cache = ArtworkCache(folder: Paths.support.appendingPathComponent("artwork-cache"))
     /// Every Artwork handed out as a bridge URL, so /v1/artwork can draw it without asking
     /// Apple for the item again (catalog lookups need the developer token). Bounded.
     private nonisolated(unsafe) var known: [String: Artwork] = [:]
@@ -25,7 +27,6 @@ final class ArtworkServer {
 
     init(token: String) {
         key = SymmetricKey(data: Data(token.utf8))
-        try? Paths.makeFolder(cache)
     }
 
     /// The template Normalize hands out when Apple gives no https one.
@@ -62,15 +63,12 @@ final class ArtworkServer {
     /// Call after `verify`.
     func handle(source: Source, kind: String, id: String, query: [String: String], library: MusicService) async throws -> HTTPResponse {
         let path = "\(source.rawValue)/\(kind)/\(id)"
-        let w = min(max(Int(query["w"] ?? "") ?? 600, 16), 3000)
-        let h = min(max(Int(query["h"] ?? "") ?? w, 16), 3000)
-        let file = cache.appendingPathComponent("\(source.rawValue)-\(kind)-\(Self.safe(id))-\(w)x\(h).jpg")
-        // Not through a link: only what the bridge wrote there is served.
-        if let data = try? PrivateFile.contents(file) { return Self.jpeg(data) }
+        let (name, w, h) = ArtworkCache.entry(path, w: query["w"], h: query["h"])
+        if let data = cache.read(name) { return Self.jpeg(data) }
 
         // ITLib first: it's local, quick, and doesn't queue behind MusicKit's library requests.
         if source == .library, let image = LibraryIndex.shared.artwork(kind: kind, id: id), let data = Self.jpeg(image, w, h) {
-            try? data.write(to: file, options: .atomic)
+            cache.write(data, name)
             return Self.jpeg(data)
         }
         // Then the Artwork the bridge handed this URL out for; only then ask MusicKit again.
@@ -83,7 +81,7 @@ final class ArtworkServer {
         guard let data = try await render(artwork, width: w, height: h) else {
             throw APIError.notFound("No artwork for \(path).")
         }
-        try? data.write(to: file, options: .atomic)
+        cache.write(data, name)
         return Self.jpeg(data)
     }
 
@@ -100,11 +98,19 @@ final class ArtworkServer {
         return artwork
     }
 
+    /// Apple's art, fetched with no URL cache of its own: artwork-cache is what's kept (0.17.0).
+    private static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: configuration)
+    }()
+
     /// An https template is fetched; anything else is drawn by MusicKit's ArtworkImage,
     /// which loads asynchronously, so render until it stops being a blank placeholder.
     private func render(_ artwork: Artwork, width: Int, height: Int) async throws -> Data? {
         if let url = artwork.url(width: width, height: height), url.scheme == "https" {
-            let (data, response) = try await URLSession.shared.data(from: url)
+            let (data, response) = try await Self.session.data(from: url)
             return (response as? HTTPURLResponse)?.statusCode == 200 ? data : nil
         }
         let view = ArtworkImage(artwork, width: CGFloat(width), height: CGFloat(height))
@@ -154,10 +160,6 @@ final class ArtworkServer {
                               width: drawn.width, height: drawn.height))
         NSGraphicsContext.restoreGraphicsState()
         return rep.representation(using: .jpeg, properties: [.compressionFactor: 0.85])
-    }
-
-    private static func safe(_ id: String) -> String {
-        id.map { $0.isLetter || $0.isNumber || $0 == "." ? String($0) : "_" }.joined()
     }
 
     /// True for an image of (nearly) one colour: ArtworkImage's placeholder before it loads.

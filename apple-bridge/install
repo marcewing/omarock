@@ -182,11 +182,12 @@ bridge_url() { print -r -- "http://127.0.0.1:${$(config_value port):-8710}"; }
 # Whether the control socket is there, and ours.
 control_ok() { [[ -S $sock && -O $sock ]]; }
 # The bridge's API over its control socket: METHOD PATH [TIMEOUT]. Never the token,
-# and never by TCP: whatever held the port would get what it was sent.
-control() { control_ok && curl -s -m ${3:-5} -X $1 --unix-socket "$sock" "http://localhost/v1$2" 2>/dev/null; }
+# and never by TCP: whatever held the port would get what it was sent. curl -q (first)
+# skips ~/.curlrc, which could send the reply (a pairing code) to a file or a trace.
+control() { control_ok && curl -q -s -m ${3:-5} -X $1 --unix-socket "$sock" "http://localhost/v1$2" 2>/dev/null; }
 # Health by the control socket, or by TCP from a bridge before 0.14.0 (it asks
-# nothing secret, so the worst a stranger on the port could do is lie).
-health() { control GET /health || curl -s -m 5 "$(bridge_url)/v1/health" 2>/dev/null; }
+# nothing secret, so the worst a stranger on the port could do is lie). No proxy for 127.0.0.1.
+health() { control GET /health || curl -q --noproxy '*' -s -m 5 "$(bridge_url)/v1/health" 2>/dev/null; }
 health_ok() { [[ -n $(health) ]]; }
 # Values that matter (the code, the stream's address in health) reach other commands on
 # stdin through a pipe: never on a command line, which ps shows, nor in a here-string's file.
@@ -250,7 +251,7 @@ trust_cert() {
   explain "It signs your certificate, and Xcode usually adds it. Without it, Xcode can't sign the bridge. It's at apple.com/certificateauthority (Worldwide Developer Relations - $g), and goes in your login keychain."
   if [[ -n ${wwdr_sha256[$g]:-} ]] && confirm "Fetch Apple's intermediate certificate ($g) and add it to your login keychain?"; then
     dir=$(mktemp -d) && file=$dir/AppleWWDRCA$g.cer
-    if ! run curl -fsSL -o "$file" "$url"; then
+    if ! run curl -q -fsSL -o "$file" "$url"; then
       bad "couldn't fetch it"
     elif [[ $(shasum -a 256 "$file" | cut -c1-64) != ${wwdr_sha256[$g]} ]]; then
       bad "what came back isn't the certificate Apple publishes, so it wasn't added"
@@ -557,6 +558,14 @@ step_health() {
   elif health_is icecast unchecked; then
     explain "The bridge couldn't check where Icecast would listen (icecast.xml can't be read, or isn't saved as UTF-8, say), so it doesn't run it. bridge.log says why. Fix that, or delete $support/icecast.xml and the bridge writes its own."
     bad "the stream is off until the bridge can check icecast.xml"
+  elif health_is icecast failed || health_is encoder failed; then
+    explain "Icecast or the stream's encoder kept failing, so the bridge stopped trying. $support/log/bridge.log says why (and encoder.log and icecast.stdout beside it). Once that's fixed, the bridge can try again."
+    if confirm "Try starting the stream again?" && control POST /stream/retry >/dev/null &&
+       wait_until "Checking the encoder…" 20 health_true encoding; then
+      ok "it streams"
+    else
+      bad "the stream is off: see $support/log/bridge.log"
+    fi
   elif ! health_true encoding && ! wait_until "Checking the encoder…" 20 health_true encoding; then
     bad "The stream's encoder isn't running: see $support/log/encoder.log and bridge.log"
   else
@@ -568,6 +577,12 @@ step_health() {
 
 firewall=/usr/libexec/ApplicationFirewall/socketfilterfw
 firewall_lists() { $firewall --listapps 2>/dev/null | grep -qF -- " : $1"; }
+# Removes each entry given, and prints those still listed after.
+firewall_remove() {
+  local entry
+  for entry; do run sudo $firewall --remove $entry >/dev/null || bad "couldn't remove $entry"; done >&2
+  for entry; do firewall_lists $entry && print -r -- $entry; done
+}
 firewall_blocks() { [[ $($firewall --getappblocked "$1" 2>/dev/null) == *blocked* ]]; }
 
 step_network() {
@@ -670,6 +685,8 @@ step_pair() {
   pair_state=$(pair_api POST /open)
   code=$(pair_value code)
   if [[ $code != <-> || ${#code} != 6 ]]; then
+    # A reply that couldn't be read may still have opened a code: close it, so none is left open unseen.
+    [[ -n $(pair_value error) ]] || pair_api POST /close >/dev/null
     bad "the bridge didn't open a pairing code${pair_state:+: $(printable "$(pair_value error)")}"
     return 1
   fi
@@ -807,35 +824,44 @@ uninstall() {
     fi
   fi
 
-  # The firewall entries ./install adds (step_network): this app and Icecast's Cellar
-  # binaries, any version, if they're listed. Nothing else in the firewall is touched.
+  # The firewall entry ./install adds (step_network): this app's. Icecast's Cellar
+  # binaries (any version) were added by bridges before 0.15.0, but may be the user's own,
+  # so they're a question of their own, no by default. Nothing else in the firewall is touched.
   step "The firewall"
-  local -a entries=() keep=()
+  local -a entries=() icecasts=() keep=()
   local entry
-  for entry in ${(f)"$($firewall --listapps 2>/dev/null | sed -n 's/^ *[0-9]* : //p')"}; do
+  # Each line is "N : PATH " (with a space at the end).
+  for entry in ${(f)"$($firewall --listapps 2>/dev/null | sed -n 's/^ *[0-9]* : \(.*[^ ]\) *$/\1/p')"}; do
     if [[ $entry == $app ]]; then
       $kept_app && keep+=($entry) || entries+=($entry)
     elif [[ $entry == (/opt/homebrew|/usr/local)/Cellar/icecast/*/bin/icecast ]]; then
-      entries+=($entry)
+      icecasts+=($entry)
     fi
   done
   (( $#keep )) && note "kept the firewall's entry for the bridge app: it's still installed"
-  if (( ! $#entries )); then
+  if (( ! $#entries && ! $#icecasts )); then
     ok "the firewall has no entries for the bridge or Icecast"
-  else
-    explain "The firewall lets these take incoming connections (./install added them):"
+  fi
+  if (( $#entries )); then
+    explain "The firewall lets the bridge app take incoming connections (./install added this):"
     print -rl -- $entries | sed "s#^$HOME#~#; s/^/    /"
-    if confirm "Remove them from the firewall (sudo socketfilterfw)?"; then
-      for entry in $entries; do
-        run sudo $firewall --remove $entry >/dev/null || bad "couldn't remove $entry"
-      done
-      local left=()
-      for entry in $entries; do firewall_lists $entry && left+=($entry); done
-      (( $#left )) || ok "removed them"
-      entries=($left)
+    if confirm "Remove it from the firewall (sudo socketfilterfw)?"; then
+      entries=(${(f)"$(firewall_remove $entries)"})
+      (( $#entries )) || ok "removed it"
     else
-      note "kept them"
+      note "kept it"
     fi
+  fi
+  if (( $#icecasts )); then
+    explain "The firewall also lets Homebrew's Icecast take incoming connections. Bridges before 0.15.0 added this, but it may be your own (for an Icecast you run yourself):"
+    print -rl -- $icecasts | sed "s#^$HOME#~#; s/^/    /"
+    if confirm "Remove it from the firewall (sudo socketfilterfw)?" no; then
+      icecasts=(${(f)"$(firewall_remove $icecasts)"})
+      (( $#icecasts )) || ok "removed it"
+    else
+      note "kept it"
+    fi
+    entries+=($icecasts)
   fi
 
   step "Its files"

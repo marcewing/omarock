@@ -140,11 +140,18 @@ enum PrivateFile {
         return fd
     }
 
-    /// Appends to `url`, created (600) if nothing is there: for logs.
+    /// Appends to `url`, created (600) if nothing is there: for logs. One that's grown past
+    /// Log.limit is first renamed NAME.old, replacing the one before (0.17.0).
     static func appending(_ url: URL) throws -> FileHandle {
         let fd = Darwin.open(url.path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw BridgeError(reason(errno)) }
         try checked(fd, url, own: true)
+        var info = stat()
+        if fstat(fd, &info) == 0, info.st_size > Log.limit {
+            close(fd)
+            guard rename(url.path, url.path + ".old") == 0 else { throw BridgeError(reason(errno)) }
+            return try appending(url)
+        }
         return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     }
 
@@ -286,13 +293,16 @@ struct BridgeError: Error, CustomStringConvertible {
     init(_ description: String) { self.description = description }
 }
 
-/// Appends to log/bridge.log (and stderr, for running from a shell).
+/// Appends to log/bridge.log (and stderr, for running from a shell). Past `limit` it starts
+/// again, keeping the one before as bridge.log.old (0.17.0).
 enum Log {
+    /// The size at which the bridge's logs (bridge.log, encoder.log, icecast.stdout) start again.
+    static let limit = 10 << 20
     private static let queue = DispatchQueue(label: "omarock-bridge.log")
-    private static let handle: FileHandle? = {
-        try? Paths.makeFolder(Paths.logs)
-        return try? PrivateFile.appending(Paths.logs.appendingPathComponent("bridge.log"))
-    }()
+    /// On `queue`: the file, and how big it is.
+    private nonisolated(unsafe) static var handle: FileHandle?
+    private nonisolated(unsafe) static var size = 0
+    private nonisolated(unsafe) static var opened = false
     private static let formatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
@@ -309,8 +319,63 @@ enum Log {
     private static func write(_ level: String, _ message: String) {
         let line = Data("\(formatter.string(from: Date())) \(level) \(message)\n".utf8)
         queue.async {
+            if !opened || size > limit { open() }
             handle?.write(line)
+            size += line.count
             FileHandle.standardError.write(line)
         }
+    }
+
+    /// On `queue`: at the first line, and past `limit`. One that can't be opened isn't tried
+    /// again for every line.
+    private static func open() {
+        opened = true
+        try? Paths.makeFolder(Paths.logs)
+        handle = try? PrivateFile.appending(Paths.logs.appendingPathComponent("bridge.log"))
+        size = Int((try? handle?.seekToEnd()) ?? 0)
+    }
+}
+
+/// Restarts of a child that keeps failing (0.17.0): the first after 1 s, then twice as long
+/// each time, up to 5 min; after `limit` failures in a row, none until `reset` (an explicit
+/// retry, or a new bridge). A run of a minute or more starts the count again. A failure
+/// like the one before isn't logged again: the line that gives up has the count.
+struct Backoff {
+    static let limit = 12
+    static let longest: TimeInterval = 300
+    static let stable: TimeInterval = 60
+    /// For the log: "icecast", "encoder".
+    let name: String
+    private(set) var failures = 0
+    private var since: Date?
+    private var last: String?
+
+    init(_ name: String) { self.name = name }
+
+    /// It started (now).
+    mutating func started(at now: Date = Date()) { since = now }
+
+    /// Counts a failure, `why` for the log; the seconds to wait before trying again, or nil:
+    /// give up.
+    mutating func failed(_ why: String, at now: Date = Date()) -> TimeInterval? {
+        if let since, now.timeIntervalSince(since) >= Self.stable { reset() }
+        since = nil
+        failures += 1
+        guard failures < Self.limit else {
+            Log.error("\(name): \(why); that's \(failures) failures in a row, so the bridge stopped trying. Fix that, then restart the bridge (or POST /v1/stream/retry)")
+            return nil
+        }
+        let delay = min(Self.longest, pow(2, Double(failures - 1)))
+        if why != last {
+            Log.error("\(name): \(why); trying again in \(Int(delay)) s, and if it keeps failing, twice as long each time (5 min at most)")
+        }
+        last = why
+        return delay
+    }
+
+    mutating func reset() {
+        failures = 0
+        since = nil
+        last = nil
     }
 }

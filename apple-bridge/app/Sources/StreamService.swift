@@ -96,11 +96,32 @@ final class StreamService {
                 }
             }
         }
-        ensureIcecast { [self] in
-            startEncoder()
-            writer.start()
-            supervisor.start()
-        }
+        ensureIcecast { [self] in streamOn() }
+    }
+
+    private var tapping = false
+
+    /// The encoder, then the tap, once Icecast is the bridge's. Again after a retry.
+    private func streamOn() {
+        startEncoder()
+        guard !tapping else { return }
+        tapping = true
+        writer.start()
+        supervisor.start()
+    }
+
+    /// POST /v1/stream/retry (0.17.0): Icecast and the encoder start counting failures
+    /// again, and either that gave up (`failed`) is tried again now.
+    func retry() {
+        guard !stopping else { return }
+        icecastBackoff.reset()
+        encoderBackoff.reset()
+        icecastPause = .now()
+        guard icecastState == "failed" || encoderState == "failed" else { return }
+        Log.info("stream: trying again (retry)")
+        if icecastState == "failed" { icecastState = "starting" }
+        if encoderState == "failed" { encoderState = "waiting" }
+        ensureIcecast { [self] in streamOn() }
     }
 
     func stop() {
@@ -118,9 +139,15 @@ final class StreamService {
     /// Icecast), `exposed` (icecast.xml, the user's own, listens beyond loopback, so Icecast
     /// isn't run; from 0.15.1), `unchecked` (the bridge couldn't tell where Icecast would
     /// listen: icecast.xml can't be read or checked, or a running Icecast's sockets couldn't
-    /// be listed; so it isn't run either; from 0.15.2) or `failed` (it can't be started).
-    /// Only a check that completed and found loopback alone lets Icecast run, or be used.
+    /// be listed; so it isn't run either; from 0.15.2), `restarting` (it exited, or couldn't
+    /// be started, and is tried again after a pause; 0.17.0) or `failed` (from 0.17.0, it
+    /// failed `Backoff.limit` times in a row, and the bridge stopped trying until a retry;
+    /// before, it couldn't be started). Only a check that completed and found loopback
+    /// alone lets Icecast run, or be used.
     private(set) var icecastState = "starting"
+    private var icecastBackoff = Backoff("icecast")
+    /// Not started again before this, after a failure.
+    private var icecastPause = DispatchTime.now()
     /// Why Icecast isn't run, as last logged.
     private var exposure: String?
     private var held: Bool { icecastState == "exposed" || icecastState == "unchecked" }
@@ -170,8 +197,14 @@ final class StreamService {
                 next()
             case .free:
                 launchIcecast()
-                // Give a fresh Icecast a moment to bind, then check it's the one answering.
-                let wait: TimeInterval = icecastState == "failed" || held ? 5 : 1
+                // Given up on: nothing more until a retry.
+                if icecastState == "failed" {
+                    if encoderState == "restarting" { encoderState = "waiting" }
+                    return
+                }
+                // Give a fresh Icecast a moment to bind, then check it's the one answering;
+                // after a failure, once the pause is over.
+                let wait: TimeInterval = held ? 5 : max(1, secondsUntil(icecastPause))
                 DispatchQueue.main.asyncAfter(deadline: .now() + wait) { self.ensureIcecast(then: next) }
             case .taken:
                 icecastIsTaken()
@@ -256,24 +289,46 @@ final class StreamService {
         (try? FileManager.default.attributesOfItem(atPath: Paths.icecastConfig.path))?[.modificationDate] as? Date
     }
 
+    /// Starts Icecast, unless it runs, was given up on, or is in a pause after a failure.
     private func launchIcecast() {
-        guard icecast?.isRunning != true, let checked = configAllowsIcecast() else { return }
+        guard !stopping, icecast?.isRunning != true, icecastState != "failed", DispatchTime.now() >= icecastPause,
+              let checked = configAllowsIcecast() else { return }
         do {
             let process = try Icecast.launch(executable: config.icecast, config: checked, output: logFile("icecast.stdout")) { [weak self] p in
                 DispatchQueue.main.async {
                     // Only the child the bridge still runs: not one it stopped itself.
                     guard let self, p === self.icecast, !self.stopping, !self.held else { return }
-                    Log.error("icecast: exited with status \(p.terminationStatus); restarting in 2 s")
                     self.icecast = nil
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.launchIcecast() }
+                    if self.icecastFailed("exited with status \(p.terminationStatus) (see icecast.stdout and error.log)") {
+                        DispatchQueue.main.asyncAfter(deadline: self.icecastPause) { self.launchIcecast() }
+                    }
                 }
             }
             icecast = process
+            icecastBackoff.started()
             Log.info("icecast: started, pid \(process.processIdentifier)")
         } catch {
-            icecastState = "failed"
-            Log.error("icecast: cannot start \(config.icecast): \(error)")
+            // ensureIcecast tries again after the pause.
+            icecastFailed("cannot start \(config.icecast): \(error)")
         }
+    }
+
+    /// Counts a failure of Icecast's: a pause before it's started again (true), or, after
+    /// too many in a row, `failed` (false).
+    @discardableResult
+    private func icecastFailed(_ why: String) -> Bool {
+        guard let delay = icecastBackoff.failed(why) else {
+            icecastState = "failed"
+            return false
+        }
+        icecastState = "restarting"
+        icecastPause = .now() + delay
+        return true
+    }
+
+    private func secondsUntil(_ time: DispatchTime) -> TimeInterval {
+        let now = DispatchTime.now()
+        return time > now ? Double(time.uptimeNanoseconds - now.uptimeNanoseconds) / 1e9 : 0
     }
 
     /// Whether Icecast `pid` started before icecast.xml's last change, and so runs on an older one.
@@ -334,8 +389,14 @@ final class StreamService {
 
     // MARK: Encoder
 
+    /// For /v1/health (0.17.0): `waiting` (for the bridge's Icecast), `running`,
+    /// `restarting` (it exited, or couldn't be started, and is tried again after a pause) or
+    /// `failed` (`Backoff.limit` failures in a row: the bridge stopped trying until a retry).
+    private(set) var encoderState = "waiting"
+    private var encoderBackoff = Backoff("encoder")
+
     private func startEncoder() {
-        guard !stopping, encoder?.isRunning != true else { return }
+        guard !stopping, encoder?.isRunning != true, encoderState != "failed" else { return }
         let process = Process()
         process.executableURL = Bundle.main.executableURL
         // No mount argument: the encoder works out the stream's mount itself, so its
@@ -349,27 +410,44 @@ final class StreamService {
             DispatchQueue.main.async {
                 guard let self, !self.stopping else { return }
                 // A new connection needs the stream's headers again, so a new encoder.
+                let why: String
                 if p.terminationReason == .exit, p.terminationStatus == Icecast.notOursStatus {
                     self.icecastIsTaken()
+                    why = "127.0.0.1:8000 isn't the bridge's Icecast"
                 } else if p.terminationReason == .exit, p.terminationStatus == Icecast.unconfinedStatus {
                     // ensureIcecast finds it too, and says why.
+                    why = "the bridge's Icecast isn't shown to listen on loopback only"
                 } else {
-                    Log.error("encoder: exited (\(p.terminationReason == .exit ? "status" : "signal") \(p.terminationStatus), see encoder.log); restarting in 1 s")
+                    why = "exited (\(p.terminationReason == .exit ? "status" : "signal") \(p.terminationStatus), see encoder.log)"
                 }
-                // If Icecast is what went away (say, one started by hand before the bridge),
-                // run our own before the encoder reconnects; if something else took the port, wait.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.ensureIcecast { self.startEncoder() } }
+                self.encoderFailed(why)
             }
         }
         do {
             try process.run()
             encoder = process
+            encoderBackoff.started()
+            encoderState = "running"
             Log.info("encoder: pid \(process.processIdentifier), \(FlacEncoder.blockSize)-sample frames")
         } catch {
-            Log.error("encoder: cannot start: \(error)")
+            encoderFailed("cannot start: \(error)")
         }
     }
 
+    /// Counts a failure of the encoder's, and starts it again after a pause, unless that
+    /// was too many in a row (`failed`). If Icecast is what went away (say, one started by
+    /// hand before the bridge), the bridge's runs before the encoder reconnects; if
+    /// something else took the port, it waits.
+    private func encoderFailed(_ why: String) {
+        guard let delay = encoderBackoff.failed(why) else {
+            encoderState = "failed"
+            return
+        }
+        encoderState = "restarting"
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { self.ensureIcecast { self.startEncoder() } }
+    }
+
+    /// Past Log.limit, it starts again (0.17.0): at each start, so a restart loop can't fill the disk.
     private func logFile(_ name: String) -> FileHandle {
         (try? PrivateFile.appending(Paths.logs.appendingPathComponent(name))) ?? .nullDevice
     }

@@ -283,7 +283,8 @@ you can open the folder (700): the bridge and the installer keep it that way.
 | `INSTALLED` | The commit the installed app was built from. |
 | `icecast.launch` | The Icecast the bridge started: its pid and start time (from 0.16.0), so the bridge, and the uninstall, stop that one and no other. |
 | `api.sock` | The bridge's control socket (from 0.14.0): the installer pairs and asks for Apple Music access through it, without the token. Only your account can use it. |
-| `log/` | `bridge.log`, `encoder.log` (the stream's encoder), and Icecast's `error.log` and `access.log`. |
+| `artwork-cache/` | Cover art the bridge drew for items only MusicKit can open: at most 200 MB, and an image unused for 30 days goes (from 0.17.0). Safe to delete. |
+| `log/` | `bridge.log`, `encoder.log` (the stream's encoder), `icecast.stdout`, and Icecast's `error.log` and `access.log`. From 0.17.0 each of the bridge's three starts again past 10 MB, keeping the one before as `.old`; Icecast rotates its own at 10 MB. |
 
 `config.json`, every field optional:
 
@@ -416,6 +417,12 @@ For what `./install` says while it sets the bridge up, see
   couldn't check it (it can't be read, or isn't saved as UTF-8, say), so it doesn't run
   Icecast either; `bridge.log` says why. Deleting `icecast.xml` fixes both: the bridge
   writes its own.
+- **`"icecast": "failed"` or `"encoder": "failed"`** in the bridge's health (from 0.17.0):
+  Icecast or the stream's encoder failed 12 times in a row, so the bridge stopped trying.
+  Each restart waits twice as long as the one before, up to 5 minutes. `bridge.log` says why: a
+  config.json edited into invalid JSON, say, an `icecast.xml` of your own whose source
+  password isn't the bridge's, or a broken Homebrew Icecast (`brew reinstall icecast`).
+  Fix it, then run `./install` (it offers to try again) or restart the bridge.
 - **Logs:** `~/Library/Application Support/omarock-bridge/log/`.
 
 ## Uninstalling
@@ -427,7 +434,9 @@ For what `./install` says while it sets the bridge up, see
 Each part is its own step, and asks first. It takes the bridge out of macOS's login
 items (`OmarockBridge --unregister`), stops it and its Icecast, removes
 `~/Applications/OmarockBridge.app`, and offers to make macOS forget
-the app's permissions, and to take the firewall entries it added out again. It also
+the app's permissions, and to take the bridge app's firewall entry out again. Homebrew's
+Icecast in the firewall is a question of its own, no by default: bridges before 0.15.0
+added it, but it may be your own. It also
 offers to delete the support folder (the token, the
 passwords, `config.json`, the logs). The default is to keep that, so a reinstall works
 with your Omarchy machine as it is. It only removes an app whose bundle ID matches this

@@ -3,13 +3,14 @@
 # a scratch support folder and no control socket, so they fall back to TCP, as they do
 # when the bridge is down and something else holds its port. zsh's math runs any $(…) in
 # an array subscript (path[$(cmd)]), so a value from it must never reach (( )) unless
-# it's digits.
+# it's digits. Then pairing, over a stand-in control socket, with a ~/.curlrc that would
+# write what curl gets to files (0.17.0).
 #
 #   apple-bridge/test-scripts.zsh
 setopt nounset pipefail
 bridge_dir=${0:A:h}
 scratch=$(mktemp -d)
-trap 'kill $server 2>/dev/null; rm -rf "$scratch"' EXIT
+trap 'kill $server ${sockserver:-} 2>/dev/null; rm -rf "$scratch"' EXIT
 mark=$scratch/ran
 failed=0
 check() {  # NAME CONDITION...
@@ -118,5 +119,55 @@ print -r -- "{\"version\": \"0.13.0\\u001b]52;c;aGk=\\u0007\\u001b[2J\\u009b\"}"
 said=$( (pair_only) 2>&1 )
 check "pair_only: the version, without the escapes" eval '[[ $said == *"the bridge here (0.13.0]52;c;aGk=[2J) is too old"* && $said != *$'"'"'\e'"'"'* && $said != *$'"'"'\a'"'"'* ]]'
 check "the stand-in was ours throughout" ours
+
+# Pairing over a stand-in control socket (api.sock in the scratch support folder): it
+# opens code 048213 and is paired at once, and logs each request. With `garbled` in
+# $scratch/mode, /pair/open's reply can't be read.
+python3 -I - "$sock" "$scratch/requests" "$scratch/mode" <<'EOF2' &
+import http.server, json, os, socketserver, sys
+path, log, mode = sys.argv[1:]
+replies = {("POST", "/v1/pair/open"): {"code": "048213", "expiresIn": 600, "tries": 5},
+           ("GET", "/v1/pair"): {"open": False, "closed": "paired", "client": "test-box"},
+           ("POST", "/v1/pair/close"): {"open": False, "closed": "closed"},
+           ("GET", "/v1/health"): {"ok": True, "controlSocket": True}}
+class H(http.server.BaseHTTPRequestHandler):
+    def reply(self, method):
+        with open(log, "a") as f: f.write(f"{method} {self.path}\n")
+        garbled = os.path.exists(mode) and open(mode).read().strip() == "garbled"
+        body = b"\x00not json" if garbled and self.path == "/v1/pair/open" else json.dumps(replies.get((method, self.path), {})).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_GET(self): self.reply("GET")
+    def do_POST(self): self.reply("POST")
+    def address_string(self): return "api.sock"
+    def log_message(self, *a): pass
+socketserver.UnixStreamServer(path, H).serve_forever()
+EOF2
+sockserver=$!
+for _ in {1..50}; do [[ -S $sock ]] && break; sleep 0.1; done
+check "the control-socket stand-in is up" control_ok
+
+# A ~/.curlrc (and $CURL_HOME's, and $XDG_CONFIG_HOME's) that traces to a file, saves each
+# reply under its URL's name, and allows https only.
+rc=$scratch/curlrc
+mkdir -p "$rc/work"
+print -r -- $'trace-ascii = trace\nremote-name-all\nproto = =https' >"$rc/.curlrc"
+cp "$rc/.curlrc" "$rc/curlrc"
+with_curlrc() { (cd "$rc/work" && HOME=$rc CURL_HOME=$rc XDG_CONFIG_HOME=$rc answers=y "$@"); }
+no_files() { [[ -z $(ls -A "$rc/work") ]]; }
+with_curlrc curl -s --unix-socket "$sock" http://localhost/v1/health >/dev/null 2>&1
+check "without -q, the curlrc writes a file (the test can see it)" eval '! no_files'
+rm -rf "$rc/work" && mkdir "$rc/work"
+said=$(with_curlrc step_pair 2>&1)
+check "step_pair with that curlrc: the code is shown" eval '[[ $said == *"048 213"* && $said == *"paired with test-box"* ]]'
+check "step_pair with that curlrc: no trace, open or health file" no_files
+check "health with that curlrc: read, and no file" eval '[[ $(with_curlrc health) == *controlSocket* ]] && no_files'
+print garbled >"$scratch/mode"
+: >"$scratch/requests"
+with_curlrc step_pair >/dev/null 2>&1
+check "an /open reply that can't be read: the code is closed" grep -qx "POST /v1/pair/close" "$scratch/requests"
 
 exit $failed

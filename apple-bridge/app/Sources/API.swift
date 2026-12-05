@@ -112,6 +112,10 @@ final class API {
             }
             Log.info("MusicKit authorization: \(status)")
             return respond(.json(200, await health(request)))
+        case ("POST", ["stream", "retry"]):
+            // Icecast and the encoder tried again after they gave up (0.17.0).
+            stream.retry()
+            return respond(.json(200, await health(request)))
         default:
             break
         }
@@ -264,8 +268,11 @@ final class API {
             // running, starting, taken (port 8000 answered by something that isn't the
             // Icecast the bridge started: sent nothing), exposed (the user's icecast.xml listens
             // beyond loopback; 0.15.1), unchecked (the bridge couldn't tell where Icecast
-            // would listen; 0.15.2), or failed (from 0.12.0; StreamService).
+            // would listen; 0.15.2), restarting (0.17.0), or failed (from 0.12.0; from
+            // 0.17.0, given up on after repeated failures; StreamService).
             "icecast": stream.icecastState,
+            // waiting, running, restarting or failed (0.17.0; StreamService).
+            "encoder": stream.encoderState,
             // libFLAC's limit_min_bitrate: silence streams at about 6 KB/s (StreamService).
             "minBitrate": true,
             // Seconds from a status's position to its audio reaching Icecast (StreamService).
