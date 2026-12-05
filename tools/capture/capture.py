@@ -4359,12 +4359,14 @@ def listeners_scenario(host, socket_path, failures):
         path.write_text(json.dumps(dict(json.loads(saved or b"{}"), radioRelay=relay)))
         host.call("open")
         wait_for(lambda: host.state()["radioClient"]["relay"] == relay, "the radio's relay on the held port")
-        url = relay + "/s/" + "aHR0cDovL3JhZGlvLmV4YW1wbGUvc3Qta2V4cA#omarock-radio=st-kexp"
+        # A station of its own: the radio scenario has the fake mpd refuse
+        # st-kexp (HTTP 403) from then on, which would stop mpd by itself.
+        url = relay + "/s/" + "aHR0cDovL3JhZGlvLmV4YW1wbGUvc3QtaGVsZA#omarock-radio=st-held"
         song = next(line[4:] for line in mpd_query(socket_path, f'addid "{url}"') if line.startswith("Id: "))
         mpd_client(socket_path, f"playid {song}")
         stopped = waited(lambda: mpd_state(socket_path)["state"] == "stop", "mpd stopped", timeout=8)
         check(stopped and host.state()["radioClient"]["lastError"].endswith(held),
-              "a station from a relay port another account holds: mpd stopped, and why: "
+              f"a station from a relay port another account holds: mpd stopped ({stopped}), and why: "
               + repr(host.state()["radioClient"]["lastError"]), failures)
         mpd_client(socket_path, f"deleteid {song}")
         before = mpd_files(socket_path)
