@@ -7805,7 +7805,7 @@ def staging_scenario(host, failures):
               "a link at an old staging name: what it points to is left as it is: "
               + repr([(v.name, v.read_text()) for v in victims]), failures)
         left = sorted(p.name for d in (cache, cache / "charts") for p in d.iterdir()
-                      if p not in planted and p not in written and ".json." in p.name)
+                      if p not in planted and p not in written and p.name.startswith(tuple(f.name + "." for f in written)))
         check(not left, "nothing left beside them: " + repr(left), failures)
     finally:
         for p in planted + victims: p.unlink(missing_ok=True)
