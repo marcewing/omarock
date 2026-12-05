@@ -47,6 +47,23 @@ Item {
   // token, so a refused one showed only once something was asked for.
   property bool tokenRefused: false
   property bool checksToken: false
+  // The bridge the token was paired with (Apple.origin; tools/omarock-account
+  // keeps it in bridge-origin): the token goes there and nowhere else, as any
+  // machine on the network can say it's a bridge. "" sends it to baseUrl.
+  property string tokenOrigin: ""
+  readonly property bool tokenHere: root.token !== ""
+    && (root.tokenOrigin === "" || Apple.origin(root.baseUrl) === root.tokenOrigin)
+  // A token saved here, for another bridge than this one: pair with this one.
+  readonly property bool tokenElsewhere: root.token !== "" && !root.tokenHere
+  // The bridge took the token the last time it was sent with a request that
+  // needs it: "Paired" is said on that, not on health, which needs none.
+  property bool tokenTaken: false
+  onTokenChanged: root.tokenTaken = false
+  onTokenHereChanged: {
+    root.tokenTaken = false
+    // Health gives the stream only with the token (from bridge 0.9.0).
+    if (root.tokenHere && root.healthKnown && root.reachable) root.checkHealth()
+  }
   // Said after "refused omarock's token": where to put it right.
   property string refusedHint: ""
   // How long to wait before trying again when the status fails.
@@ -200,7 +217,8 @@ Item {
       sentAt: Date.now(), ahead: root.inflight.map(function(e) { return e.path }) }
     var cap = root.bytesFor(method, entry.path)
     var headers = {}
-    if (root.token !== "") headers["Authorization"] = "Bearer " + root.token
+    if (root.tokenHere) headers["Authorization"] = "Bearer " + root.token
+    entry.token = root.tokenHere ? root.token : ""
     if (root.clientName !== "") headers["X-Omarock-Client"] = root.clientName
     // What tells omarock-spotify the request is omarock's, not a web page's.
     headers["X-Omarock"] = "1"
@@ -222,11 +240,17 @@ Item {
       var tooBig = reply.tooBig || Reply.refused(read.error)
       if (reply.status >= 200 && reply.status < 300 && !tooBig) {
         root.reachable = true
-        if (entry.path !== "/v1/health") root.tokenRefused = false
+        if (entry.path !== "/v1/health") {
+          root.tokenRefused = false
+          if (entry.token !== "" && entry.token === root.token) root.tokenTaken = true
+        }
         if (callback) callback(data, "")
         return
       }
-      if (reply.status === 401) root.tokenRefused = true
+      if (reply.status === 401) {
+        root.tokenRefused = entry.token !== ""
+        root.tokenTaken = false
+      }
       var error = entry.timedOut ? root.bridgeName + " didn't answer"
         : tooBig ? root.bridgeName + "'s answer was too big to read"
         : reply.status === 0 ? root.unreachableText
@@ -389,7 +413,7 @@ Item {
         : !root.authorized ? root.unauthorizedText : ""
       if (root.ready && root.genres.length === 0) root.refreshGenres()
       if (data && root.checksToken) {
-        if (root.token === "") root.tokenRefused = false
+        if (!root.tokenHere) root.tokenRefused = false
         else root.get("/v1/status", null, 5000)
       }
       if (callback) callback(root.ready, root.lastError)

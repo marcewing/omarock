@@ -51,6 +51,28 @@ function bridgeStream(url) {
   return /^https?:\/\/[^\/]+:8000\/omarock(-[0-9a-f]{32})?\.ogg$/i.test(String(url || ""))
 }
 
+// scheme://host:port in lower case, "" for what isn't an http(s) address:
+// two addresses of one server compare equal (tools/omarock-account's
+// origin_of). The bridge's token goes only to the origin it was paired with.
+function origin(url) {
+  var m = /^(https?):\/\/(\[[^\]\/]*\]|[^\/:\[\]]+)(?::(\d+))?\/?$/i.exec(String(url || ""))
+  if (!m) return ""
+  var scheme = m[1].toLowerCase()
+  return scheme + "://" + m[2].toLowerCase() + ":" + (m[3] || (scheme === "https" ? "443" : "80"))
+}
+
+// Whether version a ("0.14.0") is older than b. Anything that isn't a
+// version counts as older.
+function versionBelow(a, b) {
+  var x = String(a || "").split("."), y = String(b || "").split(".")
+  if (!/^\d+(\.\d+)*$/.test(String(a || ""))) return true
+  for (var i = 0; i < Math.max(x.length, y.length); i++) {
+    var p = parseInt(x[i] || "0", 10), q = parseInt(y[i] || "0", 10)
+    if (p !== q) return p < q
+  }
+  return false
+}
+
 // Whether mpd's file is the bridge's stream at url: the same base (as
 // streamBase), the same secret by another address of the Mac (its Tailscale
 // address, say, and its .local name), or another bridge's stream while url
@@ -628,6 +650,8 @@ if (typeof module !== "undefined") {
     streamBase: streamBase,
     streamSecret: streamSecret,
     streamAt: streamAt,
+    origin: origin,
+    versionBelow: versionBelow,
     bridgeStream: bridgeStream,
     isStream: isStream,
     artUrl: artUrl,

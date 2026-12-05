@@ -1524,7 +1524,21 @@ bridge_reach() {
   reach_opts=()
   [[ $addr == "$host" ]] || reach_opts=(--resolve "$host:$port:$([[ $addr == *:* ]] && echo "[$addr]" || echo "$addr")")
 }
+# The token saved here goes only to the bridge it was paired with
+# (tools/omarock-account bridge-bound): any machine on the network can say
+# it's a bridge, and an address can change hands. One the user keeps
+# elsewhere (appleTokenFile, from before pairing) is theirs to point.
+token_for() {  # BRIDGE TOKENFILE
+  [[ $2 != "$config/bridge-token" ]] || "$repo/tools/omarock-account" bridge-bound "$1" >/dev/null 2>&1
+}
+# The bridge version this clone comes with, and whether one is older.
+bridge_shipped() { sed -n 's/^ *MARKETING_VERSION: *"\{0,1\}\([0-9][0-9.]*\).*/\1/p' "$repo/apple-bridge/app/project.yml" 2>/dev/null | head -1; }
+version_below() {  # A B: A is older than B (anything that isn't a version is)
+  [[ $1 =~ ^[0-9]+(\.[0-9]+)*$ ]] || return 0
+  [[ $1 != "$2" && $(printf '%s\n%s\n' "$1" "$2" | sort -V | head -1) == "$1" ]]
+}
 bridge_status() {  # BRIDGE TOKENFILE: the HTTP status of an authenticated request
+  token_for "$1" "$2" || { printf 000; return 0; }
   bridge_reach "$1" || { printf 000; return 0; }
   printf 'header = "Authorization: Bearer %s"\n' "$(<"$2")" \
     | curl -q --noproxy '*' -s -m 5 -o /dev/null -w '%{http_code}' "${reach_opts[@]}" -K - "$1/v1/status" 2>/dev/null
@@ -1532,6 +1546,7 @@ bridge_status() {  # BRIDGE TOKENFILE: the HTTP status of an authenticated reque
 # The bridge's stream, from its health asked with the token: from bridge 0.9.0
 # the stream's address has a secret in it, given only with the token.
 bridge_stream() {  # BRIDGE TOKENFILE
+  token_for "$1" "$2" || return 0
   bridge_reach "$1" || return 0
   printf 'header = "Authorization: Bearer %s"\nheader = "X-Omarock: 1"\n' "$(<"$2")" \
     | curl -q --noproxy '*' -s -m 5 "${reach_opts[@]}" -K - "$1/v1/health" 2>/dev/null | jq -r '.stream // empty' 2>/dev/null
@@ -1541,6 +1556,9 @@ step_apple() {
   step "Apple Music"
   explain "For Omarock to play Apple Music, you'll need to have a bridge program running on a Mac signed into Apple Music. The bridge is an app built on your Mac with your own Apple Developer membership (apple-bridge/README.md). Clone omarock on the Mac and run ./install there. Its sound comes here as a stream. Both machines need to reach each other, over Tailscale, say. Nothing between them is encrypted: use a network you trust, or Tailscale."
   local bridge="" stream="" h json
+  # Which bridge a token from before was paired with is settled before
+  # apple.json can name another.
+  "$repo/tools/omarock-account" bridge-bind >/dev/null 2>&1
   if [[ -f $config/apple.json ]]; then
     bridge=$(jq -r '.bridge // empty' "$config/apple.json")
     stream=$(jq -r '.stream // empty' "$config/apple.json")
@@ -1623,6 +1641,8 @@ step_apple() {
       ((rc == 3 || rc == 4)) || return 1
     done
     tokenfile=$config/bridge-token
+    # The token paired is the one the panel reads, not a file named before.
+    [[ -z $(setting appleTokenFile "") ]] || unset_setting appleTokenFile
     code=$(bridge_status "$bridge" "$tokenfile")
     if [[ $code == 200 ]]; then ok "the bridge accepts the token"; else bad "the bridge refused the token (HTTP $code)"; return 1; fi
   fi
@@ -1639,6 +1659,15 @@ step_apple() {
   elif [[ -z $now && -z $stream ]]; then
     bad "the bridge didn't say where its stream is"
     return 1
+  fi
+
+  # omarock's plugin update doesn't reach the Mac: an older bridge lacks the
+  # fixes of the one this clone comes with.
+  local shipped running
+  shipped=$(bridge_shipped)
+  running=$(jq -r '.version // empty' <<<"${h:-}" 2>/dev/null)
+  if [[ -n ${h:-} && -n $shipped ]] && version_below "$running" "$shipped"; then
+    note "the bridge on the Mac is ${running:-older}, without the fixes of $shipped: update it there (git pull, then ./install, in the Mac's omarock clone)"
   fi
 
   # The stream: from 0.7.0 the bridge encodes its silence so that Arch's own
@@ -1968,7 +1997,7 @@ un_apple() {
   # The token's file is a setting's (appleTokenFile): only a file, or a link,
   # is taken out, never a folder it might name.
   [[ -d $token && ! -L $token ]] && token=""
-  mapfile -t paths < <(present "$config/apple.json" ${token:+"$token"})
+  mapfile -t paths < <(present "$config/apple.json" "$config/bridge-token" "$config/bridge-origin" ${token:+"$token"} | sort -u)
   mapfile -t flac < <(present "$units/mpd.service.d/omarock-flac.conf" "$HOME/.local/lib/omarock-flac")
   mapfile -t mpris < <(present "$units/mpd-mpris.service.d/omarock-mpris.conf" "$HOME/.local/lib/omarock-mpris")
   step "Apple Music"

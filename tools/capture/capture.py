@@ -47,7 +47,8 @@ PLUGIN_FILES = ["BarWidget.qml", "Panel.qml", "MpdClient.qml", "Mpd.js", "Player
                 "Settings.js", "Hints.js", "TimeMachine.js", "Keeper.js", "ChartStore.js", "ChartClient.qml", "YearPicker.qml",
                 "Setup.js", "SetupView.qml", "History.js", "HistoryClient.qml", "Paging.js", "Wave.js", "WavyOutline.qml", "Heard.js", "StdinProcess.qml", "ListenerCheck.qml",
                 "GuardedField.qml", "Editing.js", "Job.qml", "Reply.js", "Fetch.qml", "ArtCache.qml", "ArtStore.js",
-                "tools/omarock-account", "tools/omarock-sources", "tools/update-soloist", "tools/omarock-resolve", "tools/omarock-art"]
+                "tools/omarock-account", "tools/omarock-sources", "tools/update-soloist", "tools/omarock-resolve", "tools/omarock-art",
+                "apple-bridge/app/project.yml"]
 THEME = "/usr/share/omarchy/themes/ristretto/colors.toml"
 OUTPUT_COMMANDS = ("enableoutput", "disableoutput", "toggleoutput", "outputset")
 # The fake Apple Music bridge, when one runs: { port, log }.
@@ -4460,6 +4461,12 @@ def argv_logger(work, names):
     return folder, log
 
 
+def shipped_bridge():
+    """The bridge version this checkout comes with."""
+    text = (Path(__file__).resolve().parents[2] / "apple-bridge/app/project.yml").read_text()
+    return next(l.split(":", 1)[1].strip().strip('"') for l in text.splitlines() if l.strip().startswith("MARKETING_VERSION:"))
+
+
 def apple_network_scenario(host, output, socket_path, failures):
     """Marc, 11-04: no Tailscale needed ("I'm OK with telling the user that
     stuff is sent in the clear ... or use tailscale"). Bridge 0.9.0 listens
@@ -4552,9 +4559,27 @@ def apple_network_scenario(host, output, socket_path, failures):
         # address, the old entry gone. Qt asks in lower case.
         other = f"http://LocalHost:{port}"
         by_name = f"http://localhost:{port}/omarock-{secret}.ogg"
+        origin_file = BRIDGE["config"].parent / "bridge-origin"
+        check(origin_file.read_text().strip() == url and origin_file.stat().st_mode & 0o777 == 0o600,
+              "the token is bound to the bridge it was saved for (bridge-origin)", failures)
+        # Any machine on the network can say it's a bridge, so a token goes
+        # only to the bridge it was paired with: another address, even the
+        # same Mac's, is sent none until it's paired there.
+        seen = len(BRIDGE["log"].read_text().splitlines())
         BRIDGE["config"].write_text(json.dumps({"bridge": other}))
         host.call("close")
         host.call("open")
+        wait_for(lambda: host.state()["settingNotes"]["bridgePair"]["text"].startswith("Not paired with this bridge"), "not paired with this one")
+        time.sleep(1)
+        sent = [json.loads(l) for l in BRIDGE["log"].read_text().splitlines()[seen:]]
+        to_other = [r for r in sent if r["host"].lower().startswith("localhost")]
+        s = host.state()
+        check(to_other and not any(r["auth"] for r in to_other) and s["appleStream"] == ""
+              and "apple" in s["needsYou"] and "paired with another bridge" in s["needsYou"]["apple"],
+              "another address of the bridge is sent no token until it's paired there, and the settings say so: "
+              + repr([(r["path"], r["auth"]) for r in to_other]) + " " + repr(s["needsYou"]), failures)
+        # Paired there (as bridge-pair writes it).
+        origin_file.write_text(other.lower() + "\n")
         wait_for(lambda: host.state()["appleStream"] == by_name, "the stream by the new address, in lower case")
         mpd_client(socket_path, f'addid "{new}"')
         mpd_client(socket_path, f"play {mpd_files(socket_path).index(new)}")
@@ -4569,9 +4594,23 @@ def apple_network_scenario(host, output, socket_path, failures):
         check(True, "and Play moves it to the new address, the old entry gone", failures)
         to_source(host, "local")
         BRIDGE["config"].write_text(json.dumps({"bridge": url, "stream": old}))
+        origin_file.write_text(url + "\n")
         host.call("close")
         host.call("open")
         wait_for(lambda: host.state()["appleStream"] == new, "back to the first address")
+
+        # A bridge older than the one this omarock comes with lacks its fixes,
+        # and omarock's plugin update doesn't reach the Mac: the settings say so.
+        fake_bridge("version", {"version": "0.14.0"})
+        host.call("close")
+        host.call("open")
+        wait_for(lambda: "0.14.0" in host.state()["needsYou"].get("apple", ""), "an old bridge flagged")
+        check("update it there" in host.state()["needsYou"]["apple"], "a bridge older than the one shipped is flagged: "
+              + host.state()["needsYou"]["apple"], failures)
+        fake_bridge("version", {"version": shipped_bridge()})
+        host.call("close")
+        host.call("open")
+        wait_for(lambda: "apple" not in host.state()["needsYou"], "the bridge new enough again")
 
         # A Mac set up before this one (Marc's laptop, 11-04: moved to another
         # Mac, the bar said "omarock-1637fdd…"): its stream still counts as

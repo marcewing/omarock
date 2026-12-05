@@ -231,6 +231,15 @@ class Bridge:
         # health's "icecast" (from bridge 0.12.0): left out unless POST
         # /v1/fake/icecast {state} sets it ("taken", "exposed"; null leaves it out).
         self.icecast = None
+        # health's version: the bridge this checkout comes with, as a bridge
+        # that's up to date would say (POST /v1/fake/version {version} sets
+        # another).
+        try:
+            shipped = (Path(__file__).resolve().parents[2] / "apple-bridge/app/project.yml").read_text()
+            self.version = next(l.split(":", 1)[1].strip().strip('"') for l in shipped.splitlines()
+                                if l.strip().startswith("MARKETING_VERSION:"))
+        except (OSError, StopIteration):
+            self.version = "0.16.0"
         # Bridge 0.10.0's pairing (API.md, "Pairing"): health's "pairing", and
         # a code that POST /v1/pair trades for the token. POST /v1/fake/pair
         # {code, tries, seconds} opens one as the Mac's installer would ({code:
@@ -570,14 +579,16 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 time.sleep(0.1)
         with bridge.lock:
-            bridge.log.write(json.dumps({"method": method, "path": url.path, "query": query, "body": body}) + "\n")
+            bridge.log.write(json.dumps({"method": method, "path": url.path, "query": query, "body": body,
+                                         "auth": bool(self.headers.get("Authorization")),
+                                         "host": self.headers.get("Host") or ""}) + "\n")
             bridge.log.flush()
         if url.path == "/v1/health":
             if bridge.spotify:
                 web = {"signedIn": True, "signInEndsAt": int(time.time()) + 180 * 86400} if bridge.signed_in else {"signedIn": False}
                 return self.reply(200, {"ok": True, "version": "fake", "authorized": bridge.signed_in, "canPlayCatalog": True,
                                         "current": bridge.current, "stream": "", "storefront": "US", "web": web})
-            health = {"ok": True, "version": "fake", "authorized": True, "canPlayCatalog": True,
+            health = {"ok": True, "version": bridge.version, "authorized": True, "canPlayCatalog": True,
                       "stream": f"http://127.0.0.1:{PORT}/omarock.ogg", "storefront": "us"}
             if bridge.secret_stream:
                 host = (self.headers.get("Host") or "127.0.0.1").rsplit(":", 1)[0]
@@ -690,6 +701,9 @@ class Handler(BaseHTTPRequestHandler):
                     return {"ok": True}
                 if path == "fake/icecast":
                     b.icecast = body.get("state")
+                    return {"ok": True}
+                if path == "fake/version":
+                    b.version = str(body.get("version"))
                     return {"ok": True}
                 if path == "fake/streamdelay":
                     b.stream_delay = None if body.get("seconds") is None else float(body["seconds"])

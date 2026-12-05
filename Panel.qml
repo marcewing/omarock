@@ -346,7 +346,10 @@ Panel {
           : !root.appleConfigured ? "The bridge's address isn't set"
           : !apple.healthKnown ? ""
           : !apple.reachable ? "Can't reach the bridge at " + root.appleBridge
+          : apple.tokenElsewhere ? "The token saved here was paired with another bridge (" + apple.tokenOrigin + "), so omarock sends this one nothing: pair with it"
           : apple.tokenRefused ? "The bridge refused omarock's token"
+          : root.bridgeShipped !== "" && Apple.versionBelow(apple.health.version, root.bridgeShipped)
+            ? "The bridge on the Mac is " + (apple.health.version || "older") + ", without the fixes of " + root.bridgeShipped + ": update it there (git pull, then ./install, in the Mac's omarock clone)"
           : apple.health && apple.health.icecast === "taken" ? "Something else on the Mac holds Icecast's port (8000), so the bridge sends it nothing, and can't play: quit it there. It can be an Icecast of your own (brew services stop icecast)"
           : apple.health && apple.health.icecast === "unchecked" ? "The bridge on the Mac couldn't check where Icecast listens, so it doesn't run it: its bridge.log says why. Fix icecast.xml (UTF-8, readable), or delete it and the bridge writes its own"
           : apple.health && apple.health.icecast === "exposed" ? "Your own icecast.xml on the Mac has Icecast listening beyond the Mac itself, so the bridge doesn't start it: give each listen-socket a bind-address of 127.0.0.1, or delete icecast.xml and the bridge writes its own"
@@ -438,8 +441,11 @@ Panel {
       // How pairing went, else whether the bridge takes omarock's token.
       bridgePair: root.pairNote.text !== "" ? note(root.pairNote.text, root.pairNote.kind)
         : !root.appleEnabled || !apple.healthKnown || !apple.reachable ? note("")
+        : apple.tokenElsewhere ? note("Not paired with this bridge: the token saved here is another's", "bad")
         : apple.tokenRefused ? note("The bridge refused omarock's token: pair again", "bad")
-        : note("Paired: the bridge takes omarock's token", "ok")
+        : apple.token === "" ? note("Not paired yet", "bad")
+        : apple.tokenTaken ? note("Paired: the bridge takes omarock's token", "ok")
+        : note("Checking the token…")
     }
   }
   property int infoSequence: 0
@@ -899,7 +905,8 @@ Panel {
         return
       }
       if (root.appleStream === "") {
-        root.say(apple.tokenRefused ? "The bridge refused omarock's token: pair again, in the settings' Apple Music tab"
+        root.say(apple.tokenElsewhere ? "The token saved here was paired with another bridge: pair with this one, in the settings' Apple Music tab"
+          : apple.tokenRefused ? "The bridge refused omarock's token: pair again, in the settings' Apple Music tab"
           : "The bridge hasn't given omarock its stream: is its token set? (the settings' Apple Music tab)")
         return
       }
@@ -4053,6 +4060,7 @@ Panel {
   function rereadConfig() {
     settingsFile.reload()
     appleConfigFile.reload()
+    bridgeOriginFile.reload()
     apple.reloadToken()
     radio.rereadPlace()
   }
@@ -4080,6 +4088,47 @@ Panel {
     deadline: 5000
     property string made: ""
     command: ["chmod", "go=", appleConfigFile.path]
+  }
+
+  // The bridge the token was paired with (tools/omarock-account keeps it in
+  // bridge-origin): the token goes there alone. A token from before that has
+  // none is settled once as the bridge apple.json names (bridge-bind), and
+  // goes there meanwhile, as it did.
+  property string appleTokenOrigin: ""
+  FileView {
+    id: bridgeOriginFile
+    path: Quickshell.env("HOME") + "/.config/omarock/bridge-origin"
+    watchChanges: true
+    printErrors: false
+    // A line that isn't an address matches no bridge.
+    onLoaded: root.appleTokenOrigin = Apple.origin(text().split("\n")[0].trim()) || "none"
+    onLoadFailed: {
+      root.appleTokenOrigin = ""
+      if (!bridgeBinder.tried) {
+        bridgeBinder.tried = true
+        bridgeBinder.running = true
+      }
+    }
+    onFileChanged: reload()
+  }
+  Job {
+    id: bridgeBinder
+    property bool tried: false
+    deadline: 5000
+    command: [root.accountTool, "bridge-bind"]
+    onExited: bridgeOriginFile.reload()
+  }
+  // The bridge version this omarock comes with (apple-bridge/app/project.yml):
+  // an older one on the Mac lacks its fixes, and omarock's plugin update
+  // doesn't reach the Mac.
+  property string bridgeShipped: ""
+  FileView {
+    path: decodeURIComponent(String(Qt.resolvedUrl("apple-bridge/app/project.yml")).replace(/^file:\/\//, ""))
+    printErrors: false
+    onLoaded: {
+      var m = /MARKETING_VERSION:\s*"?([0-9][0-9.]*)/.exec(text())
+      root.bridgeShipped = m ? m[1] : ""
+    }
   }
 
   // omarock's own folders are yours alone (700, and what's in them 600),
@@ -4145,6 +4194,7 @@ Panel {
     id: apple
     baseUrl: root.appleBridge
     tokenFile: root.appleTokenFile
+    tokenOrigin: root.appleTokenOrigin
     mpd: client
     clientName: root.clientName
     active: root.mpdOnApple

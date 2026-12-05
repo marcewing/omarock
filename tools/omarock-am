@@ -80,7 +80,12 @@ call() {  # METHOD PATH [JSON]
     reached=yes
   fi
   local token=""
-  [[ -r $TOKEN_FILE ]] && token=$(<"$TOKEN_FILE")
+  # The token saved here goes only to the bridge it was paired with
+  # (omarock-account bridge-bound); one named by OMAROCK_BRIDGE_TOKEN, wherever.
+  if [[ -r $TOKEN_FILE ]] && { [[ $TOKEN_FILE != "$HOME/.config/omarock/bridge-token" ]] \
+      || "$(dirname "$0")/omarock-account" bridge-bound "$BRIDGE" >/dev/null 2>&1; }; then
+    token=$(<"$TOKEN_FILE")
+  fi
   local args=(-sS --max-time 30 -X "$1" -w '\n%{http_code}')
   [[ $# -ge 3 ]] && args+=(-H "Content-Type: application/json" --data "$3")
   local out code

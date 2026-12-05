@@ -26,7 +26,14 @@
 #                                    9 its name points at this machine
 #   omarock-account bridge-check URL whether the bridge at URL takes the token saved
 #                                    here: exit 0 if it does, 1 if it refuses it,
-#                                    6 if it doesn't answer, 8 if there's none
+#                                    6 if it doesn't answer, 8 if there's none,
+#                                    10 if it's another bridge's (nothing sent)
+#   omarock-account bridge-bound [URL] the bridge the saved token was paired with
+#                                    (bridge-origin): printed; with URL, exit 0 if
+#                                    it's that one, 10 if not, 8 if there's no token.
+#                                    Changes nothing.
+#   omarock-account bridge-bind      settles that for a token from before omarock
+#                                    kept it: the bridge apple.json names now
 #   omarock-account music-folder     mpd's music folder: mpd.conf's music_directory
 #                                    line only (a copy of mpd.conf first), then mpd
 #                                    restarts and reads the folder
@@ -54,14 +61,49 @@ value() {  # the one line on stdin, without its newline
 # Saved is saved: a service that isn't there, or won't restart, says so in
 # the settings (its health), not here.
 restart() { systemctl --user try-restart "$1" 2>/dev/null || true; }
-# The bridge's stream, as its health says, asked with the token if there is
-# one (from bridge 0.9.0 the stream's address has a secret, given only with
-# it). The token goes to curl on stdin, never on its command line.
+# origin_of URL: scheme://host:port, in lower case, the way two addresses of
+# the same bridge compare.
+origin_of() {
+  local u=${1%/} scheme hp host port
+  [[ $u =~ ^([A-Za-z]+)://([^/]+)$ ]] || return 1
+  scheme=${BASH_REMATCH[1],,} hp=${BASH_REMATCH[2],,}
+  [[ $scheme == http || $scheme == https ]] || return 1
+  if [[ $hp == \[*\]* ]]; then host=${hp%%]*}]; port=${hp#"$host"}; else host=${hp%:*}; port=${hp#"$host"}; fi
+  port=${port#:}
+  [[ -n $port ]] || port=$([[ $scheme == https ]] && echo 443 || echo 80)
+  [[ -n $host && $port =~ ^[0-9]+$ ]] || return 1
+  printf '%s://%s:%s' "$scheme" "$host" "$port"
+}
+# The token is the bridge's that gave it, and goes to no other address: any
+# machine on the network can say it's a bridge, and an address can change
+# hands. bridge-origin says which bridge, written when it pairs. A token from
+# before omarock kept one is taken to be the bridge apple.json names now,
+# once, before anything here can change that.
+bound_origin() {  # [keep]: settle it now, for a token from before
+  local o
+  [[ -s $config/bridge-token ]] || return 1
+  if [[ -s $config/bridge-origin && ! -L $config/bridge-origin ]]; then
+    o=$(head -c 300 "$config/bridge-origin")
+    origin_of "${o%%$'\n'*}"
+    return
+  fi
+  o=$(jq -r '.bridge // empty' "$config/apple.json" 2>/dev/null) && o=$(origin_of "$o") || return 1
+  [[ ${1:-} != keep ]] || printf '%s\n' "$o" | write_private "$config/bridge-origin" || return 1
+  printf '%s' "$o"
+}
+token_goes_to() {  # URL [keep]: whether the saved token may be sent there
+  local b u
+  b=$(bound_origin "${2:-}") && u=$(origin_of "$1") && [[ $b == "$u" ]]
+}
+# The bridge's stream, as its health says, asked with the token if it's this
+# bridge's (from bridge 0.9.0 the stream's address has a secret, given only
+# with it). The token goes to curl on stdin, never on its command line.
 apple_stream() {  # BRIDGE
   local token=""
   bridge_reach "$1" || return 0
-  [[ -r $config/bridge-token ]] && token=$(<"$config/bridge-token")
-  printf 'header = "Authorization: Bearer %s"\nheader = "X-Omarock: 1"\n' "${token//[$'\n\r "\\']/}" \
+  token_goes_to "$1" keep && token=$(<"$config/bridge-token")
+  { [[ -z $token ]] || printf 'header = "Authorization: Bearer %s"\n' "${token//[$'\n\r "\\']/}"
+    printf 'header = "X-Omarock: 1"\n'; } \
     | curl -q --noproxy '*' -s -m 5 "${reach_opts[@]}" -K - "$1/v1/health" 2>/dev/null | jq -r '.stream // empty' 2>/dev/null
 }
 # bridge_reach BRIDGE: where its name leads, checked (tools/omarock-resolve:
@@ -111,7 +153,8 @@ write_apple() {  # BRIDGE STREAM: apple.json, readable only by you
 
 case ${1:-} in
   show)
-    python3 -I - "$sxm" "$config/spotify.json" "$config/soloist-key" "$config/bridge-token" "$config/apple.json" <<'EOF'
+    origin=$(bound_origin 2>/dev/null)
+    python3 -I - "$sxm" "$config/spotify.json" "$config/soloist-key" "$config/bridge-token" "$config/apple.json" "$origin" <<'EOF'
 import json, os, sys
 def load(path):
     try:
@@ -122,7 +165,8 @@ def has(path): return os.path.isfile(path) and os.path.getsize(path) > 0
 print(json.dumps({"sxmUser": sxm.get("username", ""), "sxmPassword": bool(sxm.get("password")),
                   "spotifyClient": spotify.get("clientId", ""), "spotifyRedirect": spotify.get("redirectUri", ""),
                   "soloistKey": has(sys.argv[3]),
-                  "bridgeToken": has(sys.argv[4]), "appleBridge": load(sys.argv[5]).get("bridge", "")}))
+                  "bridgeToken": has(sys.argv[4]), "appleBridge": load(sys.argv[5]).get("bridge", ""),
+                  "bridgeOrigin": sys.argv[6]}))
 EOF
     ;;
   sxm-user|sxm-password)
@@ -148,8 +192,12 @@ print(json.dumps({"username": login.get("username", ""), "password": login.get("
     printf '%s\n' "$key" | write_private "$config/soloist-key" && restart omarock-soloist ;;
   bridge-token)
     value | write_private "$config/bridge-token" || exit 1
-    # With the token in, the bridge says where its stream is.
+    # A token given by hand is for the bridge apple.json names, if any (else
+    # for the first one named after it).
     bridge=$(jq -r '.bridge // empty' "$config/apple.json" 2>/dev/null)
+    rm -f -- "$config/bridge-origin"
+    [[ -z $bridge ]] || bound_origin keep >/dev/null || exit 1
+    # With the token in, the bridge says where its stream is.
     if [[ -n $bridge ]]; then
       stream=$(apple_stream "$bridge")
       [[ -n $stream ]] && write_apple "$bridge" "$stream"
@@ -175,6 +223,10 @@ print(json.dumps({"username": login.get("username", ""), "password": login.get("
         [[ -n $token ]] || { echo "The bridge answered without a token." >&2; exit 6; }
         printf '%s' "$token" | write_private "$config/bridge-token" || { token=""; echo "Couldn't save the token in $config." >&2; exit 7; }
         token=""
+        # The token goes to this bridge alone. Without that record it would
+        # go nowhere, or to the wrong one: then no token at all.
+        origin_of "$bridge" | write_private "$config/bridge-origin" \
+          || { rm -f -- "$config/bridge-token" "$config/bridge-origin"; echo "Couldn't save the token in $config." >&2; exit 7; }
         # The stream, given only with the token, if apple.json is for this bridge.
         if [[ $(jq -r '.bridge // empty' "$config/apple.json" 2>/dev/null) == "$bridge" ]]; then
           stream=$(apple_stream "$bridge")
@@ -193,6 +245,8 @@ print(json.dumps({"username": login.get("username", ""), "password": login.get("
   bridge-check)
     checked_bridge "${2:-}"
     [[ -s $config/bridge-token ]] || exit 8
+    token_goes_to "$bridge" keep || {
+      echo "The token saved here is the bridge's at $(bound_origin): pair with this one." >&2; exit 10; }
     token=$(<"$config/bridge-token")
     status=$(printf 'header = "Authorization: Bearer %s"\n' "${token//[$'\n\r "\\']/}" \
       | curl -q --noproxy '*' -s -m 5 -o /dev/null -w '%{http_code}' "${reach_opts[@]}" -K - "$bridge/v1/status" 2>/dev/null)
@@ -205,7 +259,19 @@ print(json.dumps({"username": login.get("username", ""), "password": login.get("
   apple-bridge)
     bridge=$(value) && bridge=${bridge%/}
     [[ $bridge =~ ^https?://[^/]+$ ]] || { echo "omarock-account: not a bridge's address: $bridge" >&2; exit 1; }
+    # The token stays the bridge's it was paired with: settled before
+    # apple.json names another.
+    if [[ -s $config/bridge-token ]]; then
+      bound_origin keep >/dev/null || origin_of "$bridge" | write_private "$config/bridge-origin" || exit 1
+    fi
     write_apple "$bridge" "$(apple_stream "$bridge")" ;;
+  bridge-bound)
+    [[ -s $config/bridge-token ]] || exit 8
+    if [[ -z ${2:-} ]]; then bound_origin; exit; fi
+    token_goes_to "$2" || exit 10 ;;
+  bridge-bind)
+    [[ -s $config/bridge-token ]] || exit 0
+    bound_origin keep >/dev/null ;;
   music-folder)
     dir=$(value) && dir=${dir/#\~/$HOME}
     # mpd takes only absolute paths: "Music" is the one in your home folder.
