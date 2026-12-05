@@ -2025,6 +2025,12 @@ def now_playing_scenario(host, output, socket_path, failures):
     to_source(host, "apple")
     wait_for(lambda: host.state()["appleReady"] and host.state()["nowPlaying"] != "", "Apple Music playing")
     host.settle(.5)
+    # Before its stream sends a name, mpd-mpris would show a song with no
+    # Title or Name by its address, which has a secret in it on a real bridge.
+    song = dict(l.split(": ", 1) for l in mpd_query(socket_path, "currentsong"))
+    check(song.get("file", "").endswith("/omarock.ogg") and song.get("Title") == "Apple Music",
+          "the stream's entry is titled Apple Music until the stream sends a name, never its address: "
+          + repr(song.get("Title")), failures)
     title, artist = host.state()["nowPlaying"].split(" · ", 1)
     host.call("clickPanel", "playingAlbum")
     wait_for(lambda: host.state()["browse"].startswith("album:") and not host.state()["browseLoading"],
@@ -4795,10 +4801,13 @@ def apple_network_scenario(host, output, socket_path, failures):
         wait_for(lambda: mpd_state(socket_path)["state"] == "stop" and not host.state()["bar"]["playing"], "paused")
         host.call("press", "Space")
         wait_for(lambda: new in mpd_files(socket_path) and mpd_state(socket_path)["state"] == "play", "the stream's new address plays")
-        current = dict(l.split(": ", 1) for l in mpd_query(socket_path, "currentsong")).get("file")
+        song = dict(l.split(": ", 1) for l in mpd_query(socket_path, "currentsong"))
+        current = song.get("file")
         wait_for(lambda: old not in mpd_files(socket_path), "the old address gone", timeout=5)
         check(current == new and old not in mpd_files(socket_path) and host.state()["source"] == "apple",
               "Play swaps the old entry for the stream's new address, and the old one goes", failures)
+        check(song.get("Title") == "Apple Music",
+              "and the new entry is titled Apple Music, not by its address: " + repr(song.get("Title")), failures)
 
         # Apple Music switched off while it plays (Space on its switch in the
         # settings): the Mac pauses and mpd leaves its stream, as a switch to

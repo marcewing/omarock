@@ -400,6 +400,15 @@ class Fake:
             if at <= self.current and self.queue and len(self.queue) > 1: self.current += 1
             self.changed("playlist")
             return [f"Id: {entry[0]}"]
+        if name == "addtagid":
+            # Like mpd: a tag added to a remote song in the queue (until its
+            # stream sends tags of its own); not to a library file.
+            entry = next((song for qid, song in self.queue if qid == int(rest[0])), None)
+            if entry is None: raise ValueError("No such song")
+            if "://" not in entry["file"]: raise ValueError("Cannot edit tags of a local song")
+            entry[rest[1].lower()] = rest[2]
+            self.changed("playlist")
+            return []
         if name == "seekid":
             ids = [qid for qid, _ in self.queue]
             self.play_index(ids.index(int(rest[0])))

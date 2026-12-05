@@ -972,7 +972,7 @@ Panel {
       // rejoins once it has (AppleClient.catchUp), or else it stays behind.
       // By the address its .local name was checked to lead to, never the
       // name, which mpd would look up again each time it connects.
-      client.playStream(Apple.streamAt(root.appleStream, apple.localHost, apple.hostAddress), root.streamPrefixes())
+      client.playStream(Apple.streamAt(root.appleStream, apple.localHost, apple.hostAddress), root.streamPrefixes(), null, "Apple Music")
       apple.post("/v1/resume", {}, apple.catchUp, true)
       root.clearSearch()
       root.say("Apple Music")

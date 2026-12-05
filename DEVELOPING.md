@@ -228,10 +228,13 @@ mpd with mpd's `null` output, or a private PipeWire.
   a release, `tools/capture/argv-survey` logs every program started, everywhere
   (below). Nor is the stream's address shown, where a screen share or a
   screenshot would pass it on: a stream with no Title tag is titled by its
-  Name tag, else "Stream", never its file's name (`Mpd.songTitle`); History
-  keeps no stream as a song of yours; and Apple Music switched off while it
-  plays leaves its stream first, as a switch to local music does
-  (`--only apple-network`).
+  Name tag, else "Stream", never its file's name (`Mpd.songTitle`); mpd's
+  entry for it is titled "Apple Music" before it plays (`addtagid`, in
+  `MpdClient.playStream` and `omarock-am on`), until the stream sends a name
+  of its own, as mpd-mpris would otherwise show its address in Omarchy's OSD
+  (`--only now-playing,apple-network`); History keeps no stream as a song of
+  yours; and Apple Music switched off while it plays leaves its stream first,
+  as a switch to local music does (`--only apple-network`).
 - **Your account's alone.** Every account on the machine can reach 127.0.0.1,
   so omarock-spotify (8730) and omarock-sxm (8720) look up who owns the other
   end of each connection in the kernel's socket table (`/proc/net/tcp`, `tcp6`:

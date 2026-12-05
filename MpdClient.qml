@@ -502,7 +502,13 @@ Item {
   property int streamRequest: 0
   // The stream asked for last, until mpd plays it or fails.
   property string streamTuning: ""
-  function playStream(url, drop, callback) {
+  // title: a Title tag for the new entry, until the stream sends tags of its
+  // own, which replace it (addtagid; mpd keeps it for remote songs only).
+  // Without one, an entry has neither Title nor Name until its stream's tags
+  // come, or ever if it never connects, and mpd-mpris then shows its whole
+  // address as the title, in Omarchy's OSD and media widget: for Apple
+  // Music's stream, an address with a secret in it.
+  function playStream(url, drop, callback, title) {
     if (url === root.streamTuning) return
     if (root.streamTuning === "" && root.currentSong.file === url && root.status.state === "play") {
       if (callback) callback("")
@@ -519,10 +525,15 @@ Item {
         if (callback) callback(error || "mpd didn't add the stream")
         return
       }
+      // Before playid, on the same connection, so the entry has it from its
+      // first moment as the current song.
+      if (title) root.send(Mpd.command("addtagid", [id, "Title", title]), null, true)
       root.send(Mpd.command("playid", [id]), function(lines, playError) {
         if (request !== root.streamRequest) return
         root.streamTuning = ""
         if (playError === "") root.deleteStreams(drop || [], id)
+        // Never played: its entry goes, rather than wait in the queue.
+        else root.send(Mpd.command("deleteid", [id]), null, true)
         if (callback) callback(playError)
       })
     })
