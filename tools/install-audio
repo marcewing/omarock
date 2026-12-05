@@ -9,7 +9,12 @@
 #
 # NAME is the output the bus plays into, and only into: a PipeWire sink's
 # node name (`pactl list sinks short`, second column). It's kept in
-# ~/.config/omarock/audio-output, so later installs need no --output.
+# ~/.config/omarock/audio-output, so later installs need no --output, and the
+# device it is now (the port it's plugged into, its serial number) in
+# audio-output-device.json: the guard lets the bus play into that device
+# alone, whatever else gets the output's name. So the output has to be
+# connected the first time. Both are written last, once everything else is
+# in place: a run that stops before then leaves them as they were.
 #
 # Into ~/.local/share/omarock/audio/: omarock-bus.conf, omarock-guard.py and
 # INSTALLED (the commit). ~/.config/pipewire/client.conf.d/50-omarock-players.conf
@@ -31,6 +36,7 @@ while [[ ${1:-} == --* ]]; do
   esac
 done
 saved=$HOME/.config/omarock/audio-output
+device=$HOME/.config/omarock/audio-output-device.json
 if [[ -z $output && -s $saved ]]; then output=$(<"$saved"); fi
 if [[ -z $output ]]; then
   echo "install-audio: which output should omarock play into? Run again with --output NAME, one of:" >&2
@@ -41,11 +47,6 @@ if [[ ! $output =~ ^[A-Za-z0-9._:-]+$ ]]; then
   echo "install-audio: \"$output\" doesn't look like a sink's node name" >&2
   exit 2
 fi
-if ! pactl list sinks short 2>/dev/null | awk '{print $2}' | matches -x -- "$output"; then
-  echo "note: $output isn't connected now; the bus will wait for it, silent" >&2
-fi
-install -d -m 700 "$(dirname "$saved")"
-echo "$output" > "$saved"
 repo=$(cd "$(dirname "$0")/.." && pwd)
 commit=$(git -C "$repo" rev-parse --verify "${1:-HEAD}^{commit}")
 if ! git -C "$repo" diff --quiet "$commit" -- audio/; then
@@ -54,9 +55,33 @@ fi
 dest=$HOME/.local/share/omarock/audio
 units=$HOME/.config/systemd/user
 client=$HOME/.config/pipewire/client.conf.d
-install -d "$units" "$client"
-install -d -m 700 "$(dirname "$dest")" "$dest"
 show() { git -C "$repo" show "$commit:audio/$1"; }
+# A running bus plays into the output it started with until it restarts, and
+# the guard would hold it to a new one it isn't playing into.
+playing=$(grep -o 'target.object = "[^"]*"' "$dest/omarock-bus.conf" 2>/dev/null | cut -d'"' -f2 || true)
+if ! $start && [[ -n $playing && $output != "$playing" ]] && systemctl --user is-active --quiet omarock-bus 2>/dev/null; then
+  echo "install-audio: omarock-bus is playing into $playing: to change its output, run this again with --start; nothing installed" >&2
+  exit 2
+fi
+# Which device the output is now, read by the commit's guard (as it judges),
+# else, with the output away, the device it was last time. A guard from
+# before it knew devices goes by the name alone, and keeps no record.
+code=0 ident=""
+if show omarock-guard.py | matches -e '--identify'; then
+  ident=$(show omarock-guard.py | python3 -I - --identify "$output") || code=$?
+fi
+if ((code == 3)) && jq -e --arg name "$output" '.name == $name' "$device" >/dev/null 2>&1; then
+  ident=$(<"$device")
+  echo "note: $output isn't connected now; the bus will wait for it, silent" >&2
+elif ((code == 3)); then
+  echo "install-audio: $output isn't connected now, so omarock can't tell which device it is: connect it, then run this again; nothing installed" >&2
+  exit 1
+elif ((code != 0)); then
+  echo "install-audio: couldn't tell which device $output is; nothing installed" >&2
+  exit 1
+fi
+install -d "$units" "$client"
+install -d -m 700 "$(dirname "$dest")" "$dest" "$(dirname "$saved")"
 show omarock-bus.conf | sed "s|@OUTPUT@|$output|" > "$dest/omarock-bus.conf.new"
 if grep -q "@OUTPUT@" "$dest/omarock-bus.conf.new" || ! grep -q "target.object = \"$output\"" "$dest/omarock-bus.conf.new"; then
   echo "install-audio: couldn't pin the bus to $output; nothing installed" >&2
@@ -69,6 +94,10 @@ show omarock-players.conf > "$client/50-omarock-players.conf.new" && mv "$client
 show omarock-bus.service > "$units/omarock-bus.service"
 show omarock-guard.service > "$units/omarock-guard.service"
 echo "$commit" > "$dest/INSTALLED"
+# The records last, each whole.
+record() { local tmp; tmp=$(mktemp "$1.XXXXXX") && printf '%s\n' "$2" >"$tmp" && mv -T -- "$tmp" "$1"; }
+if [[ -n $ident ]]; then record "$device" "$ident"; else rm -f -- "$device"; fi
+record "$saved" "$output"
 systemctl --user daemon-reload
 echo "omarock audio bus installed from ${commit:0:7}, pinned to $output"
 if $start; then

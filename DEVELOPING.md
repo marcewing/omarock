@@ -321,7 +321,9 @@ mpd with mpd's `null` output, or a private PipeWire.
     `/proc/self/fd/3`; the shim names it `soloist` again), and a download is
     checked and installed from one open of it.
   - The audio guard holds the bus to the output `tools/install-audio` pinned
-    (`~/.config/omarock/audio-output`), whatever the bus's own settings say.
+    (`~/.config/omarock/audio-output`), whatever the bus's own settings say,
+    and to the device that output was then (`audio-output-device.json`: the
+    port it's plugged into, its serial number), whatever else gets its name.
     A link it couldn't check or cut is tried again each second; a cut is
     said to be made only once PipeWire shows it gone.
   - curl in the tools ignores `~/.curlrc` and proxy settings (`-q
@@ -844,6 +846,14 @@ is installed by `./install spotify`. It ends with "0 failure(s)".
 - `pw-play` reports its own application name: match streams by `node.name`.
 - PipeWire reads `$HOME/.config/pipewire` even with `XDG_CONFIG_HOME` set, so a
   test PipeWire needs a HOME of its own.
+- An output's node name isn't the device's: WirePlumber builds it from udev's
+  vendor and model (and serial number, if the device has one), names a second
+  device of the same model "….2", in the order they come, and gives a name back
+  when its device goes. So two of a model with no serial number can swap
+  names when one is plugged in again. `target.object` matches whatever has the
+  name, so the guard checks the device behind it (its `device.id`), by the
+  port it's plugged into (`device.bus-path`). `test-device.c` stands in for
+  such a card on the test PipeWire: a client's device and its null sink.
 - `pw-dump ID` prints nothing for an id that isn't there, as it may when it
   fails: the guard takes a link as gone only from a whole dump (the core in
   it) without it.

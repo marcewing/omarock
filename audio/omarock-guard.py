@@ -13,7 +13,11 @@ cuts any that carry omarock's sound elsewhere:
 - from the bus's output: only into the output its own target.object names,
   and only if that's the output tools/install-audio pinned it to (its record,
   ~/.config/omarock/audio-output), so an edit to the bus's settings alone
-  doesn't move omarock's sound;
+  doesn't move omarock's sound; and only into the device that output was
+  then (audio-output-device.json: the port it's plugged into, its serial
+  number), so another device given the output's name doesn't get it either
+  (two of the same model with no serial number can swap names when one is
+  plugged in again);
 - from the bus's monitor: only into recorders (Stream/Input/Audio, such as a
   visualiser), never into another output.
 Recorders may listen anywhere. PipeWire reuses a removed link's number, so a
@@ -23,8 +27,10 @@ it's gone. Each cut is logged (the journal, as a user service) and shown as
 a desktop notification, at most once per ten minutes for the same source and
 output; so is a cut that failed.
 
-    omarock-guard.py            watch until stopped
-    OMAROCK_GUARD_DEBUG=1 ...   also log every link it judges
+    omarock-guard.py                   watch until stopped
+    omarock-guard.py --identify NAME   the record of output NAME's device, for
+                                       tools/install-audio
+    OMAROCK_GUARD_DEBUG=1 ...          also log every link it judges
 """
 import codecs
 import json
@@ -41,6 +47,12 @@ BUS_OUTPUT = "omarock.output"
 MPD = re.compile(r"^mpd[.].*$")
 NOTIFY_EVERY = 600  # seconds, for the same source and output
 PIN = os.path.expanduser("~/.config/omarock/audio-output")
+PIN_DEVICE = os.path.expanduser("~/.config/omarock/audio-output-device.json")
+# What tells a device from another of the same model, as PipeWire has it from
+# udev or BlueZ: the port it's plugged into, its serial number (a cheap USB
+# codec has none), its model, a Bluetooth device's address.
+IDENTITY = ("device.bus-path", "device.serial", "device.vendor.id", "device.product.id", "api.bluez5.address")
+UNKNOWN = object()  # a device that isn't in the graph: matches no record
 RETRY = 1.0  # seconds before a link not yet cut is tried again
 CONFIRM = 2.0  # seconds a cut sent may take to show in the graph
 MOST = 64 * 1024 * 1024  # characters of one pw-dump update: a desktop's whole graph is a few MB
@@ -57,6 +69,20 @@ def pinned():
         return None
     except (OSError, ValueError):
         return ""
+
+
+def pinned_device():
+    """The device tools/install-audio pinned the bus to ({"name", "device"},
+    from its record); None for a bus installed before it kept one (then the
+    output's name alone goes). A record it can't read matches no device."""
+    try:
+        with open(PIN_DEVICE) as f:
+            record = json.load(f)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return {}
+    return record if isinstance(record, dict) else {}
 
 
 def log(message):
@@ -118,14 +144,36 @@ class Graph:
         o = self.objects.get(node_id)
         return ((o or {}).get("info") or {}).get("props") or {} if o and o.get("type") == "PipeWire:Interface:Node" else None
 
+    def device(self, props):
+        """The device behind a node (node props): its props; None for a node
+        with none (a virtual output), UNKNOWN when it isn't in the graph."""
+        if props.get("device.id") is None:
+            return None
+        try: o = self.objects.get(int(props.get("device.id")))
+        except (TypeError, ValueError): return UNKNOWN
+        if not o or o.get("type") != "PipeWire:Interface:Device":
+            return UNKNOWN
+        return (o.get("info") or {}).get("props") or {}
+
+    def identity(self, props):
+        """What tells the device behind a node from another of its model (the
+        IDENTITY properties it has); None for a node with no device, UNKNOWN
+        when its device isn't in the graph."""
+        device = self.device(props)
+        if device is None or device is UNKNOWN:
+            return device
+        return {key: str(device[key]) for key in IDENTITY if device.get(key) not in (None, "")}
+
     def links(self):
         return [o for o in self.objects.values() if o.get("type") == "PipeWire:Interface:Link" and o.get("info")]
 
 
-def allowed(source, sink, program="", pin=None):
+def allowed(source, sink, program="", pin=None, record=None, device=None):
     """Whether a link from node props source into sink may carry omarock's
     sound; program is the source's process (soloist: Spotify's, for omarock);
-    pin, the output install-audio pinned the bus to, if it says."""
+    pin, the output install-audio pinned the bus to, if it says; record, the
+    device it pinned it to (pinned_device()), if it says, and device, the
+    sink's (Graph.identity)."""
     name = source.get("node.name", "")
     into = sink.get("node.name", "")
     if sink.get("media.class") == "Stream/Input/Audio":
@@ -133,7 +181,8 @@ def allowed(source, sink, program="", pin=None):
     if MPD.match(name) or program == "soloist" or (name == "spotify" and source.get("target.object") == BUS):
         return into == BUS
     if name == BUS_OUTPUT:
-        return into != "" and into == source.get("target.object") and (pin is None or into == pin)
+        return (into != "" and into == source.get("target.object") and (pin is None or into == pin)
+                and (record is None or (record.get("name") == into and record.get("device") == device)))
     if name == BUS:
         return False  # the bus's monitor, into anything but a recorder
     return True
@@ -201,7 +250,7 @@ def check(graph, cut):
     whether a link judged unsafe may still be there (one it couldn't check
     or cut, or one whose cut the graph doesn't show yet): then it's judged
     again in RETRY seconds."""
-    pin = pinned()
+    pin, record = pinned(), pinned_device()
     reap()
     links = graph.links()
     serials = {(link["info"].get("props") or {}).get("object.serial", ("id", link["id"])) for link in links}
@@ -217,7 +266,8 @@ def check(graph, cut):
         source, sink = graph.node(info.get("output-node-id")), graph.node(info.get("input-node-id"))
         if source is None or sink is None or serial in cut:
             continue
-        ok = allowed(source, sink, graph.binary(source), pin)
+        device = graph.identity(sink) if source.get("node.name") == BUS_OUTPUT else None
+        ok = allowed(source, sink, graph.binary(source), pin, record, device)
         if os.environ.get("OMAROCK_GUARD_DEBUG"):
             log(f"link {link['id']}: {plain(source.get('node.name'))} [{plain(graph.binary(source))}] → "
                 f"{plain(sink.get('node.name'))}: {ok}")
@@ -227,6 +277,10 @@ def check(graph, cut):
         what = f"{plain(source.get('node.name'))} → {plain(sink.get('node.name'))} ({plain(sink.get('node.description', ''))})"
         if source.get("node.name") == BUS_OUTPUT and pin is not None and source.get("target.object") != pin:
             what += f": the bus's settings name {plain(source.get('target.object'))}, not {plain(pin)}, the output it was pinned to"
+        elif source.get("node.name") == BUS_OUTPUT and record is not None and record.get("device") != device:
+            what += ": not the device it was pinned to" + (
+                f" (plugged into {plain(record['device']['device.bus-path'])})"
+                if isinstance(record.get("device"), dict) and record["device"].get("device.bus-path") else "")
         pair = (source.get("node.name"), sink.get("node.name"))
         sent = cutting.get(serial)
         if sent and time.monotonic() - sent[0] < CONFIRM:
@@ -258,7 +312,56 @@ def check(graph, cut):
     return again
 
 
+def identify(name):
+    """--identify NAME: output NAME's record ({"name", "device"}) for
+    tools/install-audio; exit 3 when no output has that name now. Another
+    output here of the same model, which only its port tells apart, is
+    pointed out."""
+    try:
+        found = dump()
+    except (subprocess.SubprocessError, OSError, ValueError):
+        found = []
+    if not any(o.get("type") == "PipeWire:Interface:Core" for o in found):
+        print("omarock-guard: PipeWire didn't list its outputs", file=sys.stderr)
+        return 1
+    graph = Graph()
+    graph.update(found)
+    sinks = [p for p in (graph.node(i) for i in list(graph.objects)) if p and p.get("media.class") == "Audio/Sink"]
+    mine = [p for p in sinks if p.get("node.name") == name]
+    if not mine:
+        return 3
+    if len(mine) > 1:
+        print(f"omarock-guard: more than one output is called {plain(name)}", file=sys.stderr)
+        return 1
+    device = graph.identity(mine[0])
+    if device is UNKNOWN:
+        print(f"omarock-guard: PipeWire didn't list the device behind {plain(name)}", file=sys.stderr)
+        return 1
+    if device:
+        props = graph.device(mine[0])
+        model = [props.get(k) for k in ("device.vendor.id", "device.product.id", "device.serial")]
+        for other in sinks:
+            them = graph.device(other)
+            if other is mine[0] or not isinstance(them, dict) or other.get("device.id") == mine[0].get("device.id"):
+                continue
+            same = (props.get("device.bus-id") and them.get("device.bus-id") == props.get("device.bus-id")) or (
+                all(model) and [them.get(k) for k in ("device.vendor.id", "device.product.id", "device.serial")] == model)
+            if same:
+                where = device.get("device.bus-path")
+                print(f"note: {plain(other.get('node.description') or other.get('node.name'))} is the same model as "
+                      f"{plain(mine[0].get('node.description') or name)}, with nothing but the port each is plugged into "
+                      "to tell them apart. omarock plays only into the one plugged in "
+                      + (f"at {plain(where)}" if where else "now")
+                      + ": plugged in elsewhere, it stays silent until you install it again.", file=sys.stderr)
+    print(json.dumps({"name": name, "device": device}))
+    return 0
+
+
 def main():
+    if sys.argv[1:2] == ["--identify"]:
+        if len(sys.argv) != 3:
+            sys.exit(__doc__)
+        sys.exit(identify(sys.argv[2]))
     graph = Graph()
     cut = set()
     monitor = subprocess.Popen(["pw-dump", "--monitor", "--no-colors"], stdout=subprocess.PIPE)

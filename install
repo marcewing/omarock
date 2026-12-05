@@ -2262,7 +2262,7 @@ un_bus() {
   conf=$(mpd_conf)
   grep -qE '^[[:space:]]*target[[:space:]]+"omarock"' "$conf" 2>/dev/null && block=true
   mapfile -t paths < <(present "$units/omarock-bus.service" "$units/omarock-guard.service" "$share/audio" \
-    "$HOME/.config/pipewire/client.conf.d/50-omarock-players.conf" "$config/audio-output")
+    "$HOME/.config/pipewire/client.conf.d/50-omarock-players.conf" "$config/audio-output" "$config/audio-output-device.json")
   if ! $block && ((${#paths[@]} == 0)); then
     [[ -n $piece ]] && ok "omarock's sound output isn't set up here"
     return 0

@@ -38,8 +38,15 @@ mpd.conf), and restarts Spotify's player (if you have it) to play into the bus.
    ```
    It remembers the output in `~/.config/omarock/audio-output`, so later installs
    need no `--output`, and the guard (below) holds the bus to that output: an
-   edit to the bus's own settings alone doesn't move omarock's sound. Check: `wpctl status` lists an output called "omarock", and
-   `pw-link -l` shows `omarock.output` going to your output, and only there.
+   edit to the bus's own settings alone doesn't move omarock's sound. It also
+   remembers which device the output is (`audio-output-device.json`: the port
+   it's plugged into, its serial number), so plug it in first: two devices of
+   the same model with no serial number can swap names when one is plugged in
+   again, and the guard lets the bus play only into the device it was. With
+   another of the same model plugged in, install-audio says so: keep yours in
+   the same port, or install again after moving it. Check: `wpctl status` lists
+   an output called "omarock", and `pw-link -l` shows `omarock.output` going to
+   your output, and only there.
 3. **Point mpd at the bus,** with its own volume at full. Add this to
    `~/.config/mpd/mpd.conf`, in place of any `audio_output` block it has (keep a
    copy of that, to go back):
@@ -70,8 +77,9 @@ omarock finds the bus by itself: its knob, `+` and `-` then set the bus's volume
 | `omarock-bus.conf` | The bus, as its own `pipewire -c` process (as PipeWire's filter-chain.service runs), so it starts and stops without restarting PipeWire. Its output is pinned (`@OUTPUT@`, filled in by `tools/install-audio`): no fallback, no move, and silent while the output is missing. |
 | `omarock-bus.service` | Runs it (bound to pipewire.service). |
 | `omarock-players.conf` | PipeWire client config, for `~/.config/pipewire/client.conf.d/`. mpd's stream and Soloist's stay on the bus, wait silently while it's missing, and keep their own volume at full. |
-| `omarock-guard.py`, `.service` | Watches PipeWire's links, and cuts any made by hand (`pw-link`, a patchbay) that would take omarock's sound off its path, or the bus's own link into any output but the one `install-audio` pinned. PipeWire reuses a removed link's number, so it cuts a link only while it's still the one it judged. A link it couldn't check or cut (PipeWire didn't answer, or refused) is tried again each second until it's gone. It logs each cut, and each one it couldn't make, and shows a notification, at most once every ten minutes for the same pair. Recorders may listen in. |
+| `omarock-guard.py`, `.service` | Watches PipeWire's links, and cuts any made by hand (`pw-link`, a patchbay) that would take omarock's sound off its path, or the bus's own link into any output but the one `install-audio` pinned, and into any device but the one it was then (another device given its name). PipeWire reuses a removed link's number, so it cuts a link only while it's still the one it judged. A link it couldn't check or cut (PipeWire didn't answer, or refused) is tried again each second until it's gone. It logs each cut, and each one it couldn't make, and shows a notification, at most once every ten minutes for the same pair. Recorders may listen in. |
 | `test-bus.py` | All of the above, on a throwaway PipeWire with silent fake outputs, never your real one. |
+| `test-device.c` | For `test-bus.py`: a stand-in sound card on its throwaway PipeWire (a device with a port and a model, and its silent output), to plug in and take out. |
 
 The installer copies these from a commit, never from your working tree, so a
 half-done edit can't change where the sound goes on the next restart.
@@ -90,5 +98,6 @@ before. By hand:
    rm -f ~/.config/systemd/user/omarock-bus.service ~/.config/systemd/user/omarock-guard.service
    systemctl --user daemon-reload
    rm -rf ~/.local/share/omarock/audio
-   rm -f ~/.config/pipewire/client.conf.d/50-omarock-players.conf ~/.config/omarock/audio-output
+   rm -f ~/.config/pipewire/client.conf.d/50-omarock-players.conf ~/.config/omarock/audio-output \
+     ~/.config/omarock/audio-output-device.json
    ```

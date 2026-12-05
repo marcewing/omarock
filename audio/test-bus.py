@@ -24,11 +24,17 @@ checks that:
   monitor or a player, and lets a recorder listen; a link it couldn't check
   or cut at first is cut when tried again, and said to be only then; it
   doesn't wait on a notification, nor take a node's name for an option;
+- the bus is pinned to a device, as tools/install-audio installs it: two
+  stand-in cards of one model with no serial number (test-device.c), where
+  the radio's, given the speakers' output's name, gets nothing; and a run of
+  install-audio that fails, or that would move a running bus, changes no
+  record;
 - the guard reads a long update of pw-dump's in one pass, and starts again on
   one too big (a stand-in pw-dump, no PipeWire).
 """
 import json
 import os
+import select
 import shutil
 import subprocess
 import sys
@@ -100,11 +106,12 @@ class Graph:
         self.bus = None
         if with_bus: self.start_bus()
 
-    def start_bus(self):
+    def start_bus(self, conf=None):
         """The bus, as omarock-bus.service runs it: its own pipewire process."""
         # As tools/install-audio installs it: pinned to the (fake) card.
-        conf = self.work / "omarock-bus.conf"
-        conf.write_text((HERE / "omarock-bus.conf").read_text().replace("@OUTPUT@", CARD))
+        if conf is None:
+            conf = self.work / "omarock-bus.conf"
+            conf.write_text((HERE / "omarock-bus.conf").read_text().replace("@OUTPUT@", CARD))
         self.bus = subprocess.Popen(["pipewire", "-c", str(conf)], env=self.env,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.procs.append(self.bus)
@@ -212,6 +219,33 @@ def notifications(folder):
 
 def guard_log(graph, since=0):
     return (graph.work / "guard.log").read_text()[since:]
+
+
+def test_device(work):
+    """test-device.c built, or None (no compiler, or no PipeWire headers)."""
+    out = work / "test-device"
+    try:
+        flags = subprocess.run(["pkg-config", "--cflags", "--libs", "libpipewire-0.3"], capture_output=True,
+                               text=True, timeout=20, check=True).stdout.split()
+        subprocess.run(["cc", "-O1", "-o", str(out), str(HERE / "test-device.c")] + flags, capture_output=True,
+                       timeout=120, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out
+
+
+def scratch_repo(work):
+    """A git repo with this folder and tools/install-audio committed, as
+    install-audio installs from a commit."""
+    repo = work / "repo"
+    (repo / "tools").mkdir(parents=True)
+    shutil.copytree(HERE, repo / "audio", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copy(HERE.parent / "tools" / "install-audio", repo / "tools" / "install-audio")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    for args in (["init", "-q"], ["add", "-A"],
+                 ["-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "test"]):
+        subprocess.run(["git", "-C", str(repo)] + args, env=env, check=True, capture_output=True, timeout=30)
+    return repo
 
 
 g = Graph(with_bus=True)
@@ -404,6 +438,116 @@ try:
     settle()
     check(g.linked_from("omarock.output") == [CARD] and all(g.linked_from(n) == ["omarock"] for n in PLAYERS),
           "the bus started again: the players play into it, and it into the card")
+
+    # The bus pinned to a device, not only a name, as tools/install-audio
+    # installs it (from a commit of this folder): two cards of one model with
+    # no serial number, the speakers' and a radio's, which WirePlumber names
+    # in the order they come ("….2" for the second). Unplugged, and the
+    # radio's back first, the radio's gets the speakers' name.
+    tool = test_device(g.work)
+    if tool is None:
+        print("     (the device pin skipped: test-device.c needs cc and PipeWire's headers)", flush=True)
+    else:
+        home = Path(g.env["HOME"])
+        record, device = home / ".config/omarock/audio-output", home / ".config/omarock/audio-output-device.json"
+        SPEAKERS = "alsa_output.usb-Generic_USB_Audio-00.analog-stereo"
+        SECOND = "alsa_output.usb-Generic_USB_Audio-00.2.analog-stereo"
+        cards = {}
+
+        def plug(port, name, description):
+            """A card of that model in USB port PORT, its output called name."""
+            dev = (f'{{ device.bus-path = "pci-0000:00:14.0-usb-0:{port}:1.0" device.bus-id = "usb-Generic_USB_Audio-00" '
+                   'device.serial = "Generic_USB_Audio" device.vendor.id = "0x0d8c" device.product.id = "0x0014" '
+                   'device.bus = "usb" media.class = "Audio/Device" }')
+            node = f'{{ node.name = "{name}" node.description = "{description}" media.class = "Audio/Sink" audio.position = [ FL FR ] }}'
+            p = subprocess.Popen([str(tool), dev, node], env=g.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            g.procs.append(p)
+            cards[port] = p
+            if select.select([p.stdout], [], [], 10)[0]:
+                p.stdout.readline()  # its id: it's there
+            settle(1)
+
+        def unplug(port):
+            p = cards.pop(port)
+            p.terminate()
+            p.wait(timeout=5)
+            settle(1)
+
+        repo = scratch_repo(g.work)
+        fakebin = g.work / "fakebin"
+        fakebin.mkdir()
+        (fakebin / "systemctl").write_text('#!/bin/bash\nhere=$(dirname "$0")\necho "$*" >>"$here/systemctl.log"\n'
+                                           '[[ $* != *is-active* ]] || [[ -e $here/bus-active ]]\n')
+        (fakebin / "systemctl").chmod(0o755)
+
+        def install_audio(*args):
+            return subprocess.run([str(repo / "tools/install-audio"), *args], env=dict(g.env, PATH=f"{fakebin}:{g.env['PATH']}"),
+                                  capture_output=True, text=True, timeout=120)
+
+        def records():
+            return tuple(f.read_bytes() if f.exists() else None for f in (record, device))
+
+        plug("1", SPEAKERS, "FAKE speakers' card")
+        plug("2", SECOND, "FAKE radio interface (same model)")
+        r = install_audio("--output", SPEAKERS)
+        pinned = json.loads(device.read_text()) if device.exists() else None
+        check(r.returncode == 0 and record.read_text() == SPEAKERS + "\n" and pinned == {"name": SPEAKERS, "device": {
+            "device.bus-path": "pci-0000:00:14.0-usb-0:1:1.0", "device.serial": "Generic_USB_Audio",
+            "device.vendor.id": "0x0d8c", "device.product.id": "0x0014"}},
+              f"install-audio records the output's device, its port: {r.returncode} {pinned} {r.stderr[-400:]!r}")
+        check("FAKE radio interface (same model) is the same model as FAKE speakers' card" in r.stderr
+              and "usb-0:1:1.0" in r.stderr, f"and says another output here is the same model: {r.stderr[-400:]!r}")
+        g.stop_bus()
+        g.start_bus(home / ".local/share/omarock/audio/omarock-bus.conf")
+        settle(3)
+        check(g.linked_from("omarock.output") == [SPEAKERS], f"the bus plays into the speakers' card: {g.linked_from('omarock.output')}")
+        unplug("1")
+        unplug("2")
+        log_before = len(guard_log(g))
+        plug("2", SPEAKERS, "FAKE radio interface (same model)")
+        settle(3)
+        said = guard_log(g, log_before)
+        settle(3)
+        cuts = (said.count("omarock-guard: cut link"), guard_log(g, log_before).count("omarock-guard: cut link"))
+        check(g.linked_from("omarock.output") == [] and "not the device it was pinned to (plugged into pci-0000:00:14.0-usb-0:1:1.0)" in said
+              and cuts[0] >= 1 and cuts[0] == cuts[1],
+              f"the radio's card, given the speakers' output's name, gets nothing (cut once a channel, no more): "
+              f"{g.linked_from('omarock.output')} {cuts} {said[-300:]!r}")
+        unplug("2")
+        plug("1", SPEAKERS, "FAKE speakers' card")
+        settle(3)
+        check(g.linked_from("omarock.output") == [SPEAKERS], f"the speakers' card back, the bus plays into it again: {g.linked_from('omarock.output')}")
+
+        # With the output away, an install keeps the device it was; one it
+        # never saw isn't installed.
+        unplug("1")
+        before = records()
+        r = install_audio()
+        check(r.returncode == 0 and "isn't connected now; the bus will wait for it" in r.stderr and records() == before,
+              f"with the output away, an install keeps its device: {r.returncode} {r.stderr[-300:]!r}")
+        r = install_audio("--output", "alsa_output.nowhere")
+        check(r.returncode == 1 and "can't tell which device it is" in r.stderr and records() == before,
+              f"an output it can't see isn't installed: {r.returncode} {r.stderr[-300:]!r}")
+        # A run that fails leaves the records, which the guard holds the bus
+        # to, as they were; so does one changing the output of a running bus
+        # without restarting it.
+        r = install_audio("--output", "alsa_output.elsewhere", "nosuchcommit")
+        check(r.returncode != 0 and records() == before, f"an install that fails changes no record: {r.returncode} {r.stderr[-300:]!r}")
+        (fakebin / "bus-active").touch()
+        r = install_audio("--output", CARD)
+        check(r.returncode == 2 and "--start" in r.stderr and records() == before,
+              f"a running bus's output changes only with --start: {r.returncode} {r.stderr[-300:]!r}")
+        (fakebin / "bus-active").unlink()
+
+        # A bus installed before the device was recorded goes by the name
+        # alone, as it did, until it's installed again.
+        device.unlink()
+        log_before = len(guard_log(g))
+        plug("2", SPEAKERS, "FAKE radio interface (same model)")
+        settle(3)
+        check(g.linked_from("omarock.output") == [SPEAKERS] and "cut link" not in guard_log(g, log_before),
+              f"without a device recorded, the name alone goes, as before: {g.linked_from('omarock.output')}")
+        unplug("2")
 finally:
     g.close()
 
