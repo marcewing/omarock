@@ -249,7 +249,12 @@ if [[ $(setting spotify false) == true ]] || [[ -e $HOME/.config/systemd/user/om
   [[ -f $HOME/.config/omarock/spotify.json ]] && ok "the developer app: ~/.config/omarock/spotify.json" || bad "no ~/.config/omarock/spotify.json: spotify/README.md, step 2"
   private_file "$HOME/.config/omarock/soloist-key" "the Soloist key" "spotify/README.md, step 3"
   if [[ $(setting spotify false) != true ]]; then
-    note "switched off in omarock's settings: its services are stopped"
+    if active omarock-soloist || active omarock-spotify || systemctl --user is-enabled --quiet omarock-spotify 2>/dev/null \
+      || systemctl --user is-enabled --quiet omarock-soloist 2>/dev/null; then
+      bad "switched off in omarock's settings, but its services still run or start with the session: switch it on, then off, to stop them"
+    else
+      note "switched off in omarock's settings: its services are stopped"
+    fi
   else
     for u in omarock-soloist omarock-spotify; do active $u && ok "$u is running" || bad "$u isn't running: journalctl --user -u $u"; done
   fi
@@ -305,7 +310,11 @@ if [[ $(setting siriusXM false) == true ]] || [[ -e $HOME/.config/systemd/user/o
   head2 "SiriusXM"
   private_file "$HOME/.config/omarock/siriusxm.json" "the account" "tools/install-sxm makes it: sxm/README.md"
   if [[ $(setting siriusXM false) != true ]]; then
-    note "switched off in omarock's settings: omarock-sxm is stopped"
+    if active omarock-sxm || systemctl --user is-enabled --quiet omarock-sxm 2>/dev/null; then
+      bad "switched off in omarock's settings, but omarock-sxm still runs or starts with the session: switch it on, then off, to stop it"
+    else
+      note "switched off in omarock's settings: omarock-sxm is stopped"
+    fi
   else
     active omarock-sxm && ok "omarock-sxm is running" || bad "omarock-sxm isn't running: journalctl --user -u omarock-sxm"
   fi
