@@ -1,11 +1,26 @@
 #!/bin/bash
 # The harness's hyprctl: never the real compositor. It logs what it's asked
-# to $HOME/hyprctl.log. `clients -j` lists one window, tiled, when
-# $HOME/.fake-hypr-tiled names its title (as Hyprland tiling a window that
-# should float), else none.
+# to $HOME/hyprctl.log. `clients -j` lists the windows $HOME/.fake-hypr-tiled
+# names, tiled (as Hyprland tiling a window that should float), a line each:
+# its title, then, tab-separated, its class and pid (org.quickshell and 0
+# unless given); the first's address is 0xfake, the next 0xfake2, and so on.
+# Without the file it lists none. `activewindow -j` is the window
+# $HOME/.fake-hypr-active names by its address. With $HOME/.fake-hypr-old
+# there, it's a Hyprland from before the Lua dispatchers: they fail.
 echo "$*" >>"$HOME/hyprctl.log"
-if [[ $* == "clients -j" ]]; then
-  title=$(cat "$HOME/.fake-hypr-tiled" 2>/dev/null)
-  if [[ -n $title ]]; then jq -n --arg t "$title" '[{address: "0xfake", title: $t, floating: false}]'; else echo '[]'; fi
-fi
+case $* in
+  "clients -j")
+    if [[ -s $HOME/.fake-hypr-tiled ]]; then
+      jq -R -n '[inputs | select(. != "") | split("\t")] | to_entries | map({
+        address: (if .key == 0 then "0xfake" else "0xfake\(.key + 1)" end), title: .value[0],
+        class: (.value[1] // "org.quickshell"), pid: ((.value[2] // "0") | tonumber), floating: false })' \
+        <"$HOME/.fake-hypr-tiled"
+    else
+      echo '[]'
+    fi ;;
+  "activewindow -j")
+    jq -n --arg a "$(cat "$HOME/.fake-hypr-active" 2>/dev/null)" '{address: $a}' ;;
+  dispatch\ hl.dsp.*)
+    if [[ -e $HOME/.fake-hypr-old ]]; then echo "Invalid dispatcher"; exit 1; fi ;;
+esac
 exit 0

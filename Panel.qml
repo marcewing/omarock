@@ -347,7 +347,7 @@ Panel {
           : !apple.healthKnown ? ""
           : !apple.reachable ? "Can't reach the bridge at " + root.appleBridge
           : apple.tokenRefused ? "The bridge refused omarock's token"
-          : apple.health && apple.health.icecast === "taken" ? "Something else on the Mac holds Icecast's port (8000), so the bridge sends it nothing, and can't play: quit it there"
+          : apple.health && apple.health.icecast === "taken" ? "Something else on the Mac holds Icecast's port (8000), so the bridge sends it nothing, and can't play: quit it there. It can be an Icecast of your own (brew services stop icecast)"
           : apple.health && apple.health.icecast === "unchecked" ? "The bridge on the Mac couldn't check where Icecast listens, so it doesn't run it: its bridge.log says why. Fix icecast.xml (UTF-8, readable), or delete it and the bridge writes its own"
           : apple.health && apple.health.icecast === "exposed" ? "Your own icecast.xml on the Mac has Icecast listening beyond the Mac itself, so the bridge doesn't start it: give each listen-socket a bind-address of 127.0.0.1, or delete icecast.xml and the bridge writes its own"
           : !apple.healthAuthorized ? "The bridge can't use Apple Music yet" : ""
@@ -1436,7 +1436,7 @@ Panel {
   function pickYear(year) {
     root.closeYearPicker()
     if (year === root.timeYear) return
-    root.saveSetting("timeMachineYear", year)
+    if (!root.saveSetting("timeMachineYear", year)) return
     root.say(year > 0 ? "Time Machine: " + year + ". Only music from then or before; "
       + TimeMachine.chartName(year) + " (T) has its chart" : "Time Machine is off: all your music again")
     charts.keepOnly(root.chartService, year)
@@ -3313,9 +3313,16 @@ Panel {
   }
 
   // Saving a setting writes omarock's settings file, all of it, one write at
-  // a time; it takes effect at once, as the panel already has it.
+  // a time; it takes effect at once, as the panel already has it. Not while
+  // the file has something in it that isn't settings (settingsProblem): the
+  // settings written would replace all of it. Then nothing changes, and the
+  // panel says why; false.
   property bool settingsUnsaved: false
   function saveSetting(key, value) {
+    if (root.settingsProblem !== "") {
+      root.say(root.settingsProblem)
+      return false
+    }
     root.fileSettings = Settings.withValue(root.fileSettings, key, value)
     // Time Machine switched off forgets its year: on again, it starts off.
     if (key === "timeMachine" && value !== true) root.fileSettings = Settings.withValue(root.fileSettings, "timeMachineYear", 0)
@@ -3328,6 +3335,7 @@ Panel {
       sourceSwitcher.queue = sourceSwitcher.queue.concat([[root.sourcesTool, value === true ? "start" : "stop", piece]])
       root.switchSources()
     }
+    return true
   }
   readonly property var switchPieces: ({ spotify: "spotify", siriusXM: "siriusxm", appleMusic: "apple-music" })
   function switchSources() {
@@ -3382,9 +3390,32 @@ Panel {
   function writeSettings() {
     if (!root.settingsUnsaved || settingWriter.running) return
     root.settingsUnsaved = false
-    settingWriter.feed(["sh", "-c", 'umask 077; mkdir -p "$1" && cat > "$1/settings.json.new" && mv "$1/settings.json.new" "$1/settings.json"',
-      "sh", root.configDir], JSON.stringify(root.fileSettings, null, 2) + "\n")
+    settingWriter.feed(["sh", "-c", root.settingsWrite, "sh", root.configDir], JSON.stringify(root.fileSettings, null, 2) + "\n")
   }
+  // How the settings file is written. A settings.json that's a link (a
+  // dotfiles manager's: stow, chezmoi) is written through, to the file it
+  // points to, and stays a link: the new file is made beside that one,
+  // with its mode, then put in its place. A link into a folder that isn't
+  // there is left alone, and says so. And a file that isn't settings (text
+  // that isn't JSON) isn't written over, even one that went wrong since the
+  // panel last read it.
+  readonly property string settingsWrite: [
+    'umask 077',
+    'f="$1/settings.json"',
+    '[ -L "$f" ] || mkdir -p -- "$1" || exit 1',
+    'if ! t=$(readlink -f -- "$f") || [ ! -d "$(dirname -- "$t")" ]; then',
+    '  echo "settings.json links to $(readlink -- "$f"), in a folder that isn\'t there" >&2; exit 3',
+    'fi',
+    'if [ -e "$t" ] && { [ ! -f "$t" ] || [ ! -r "$t" ]; }; then',
+    '  echo "' + root.settingsUnreadableText + '" >&2; exit 3',
+    'fi',
+    'if grep -q \'[^[:space:]]\' "$t" 2>/dev/null && ! jq -e \'type == "object"\' "$t" >/dev/null 2>&1; then',
+    '  echo "' + root.settingsInvalidText + '" >&2; exit 3',
+    'fi',
+    'tmp=$(mktemp -- "$t.XXXXXX") || exit 1',
+    'if cat >"$tmp" && { [ ! -e "$t" ] || chmod --reference="$t" -- "$tmp"; } && mv -T -- "$tmp" "$t"; then exit 0; fi',
+    'rm -f -- "$tmp"; exit 1'
+  ].join("\n")
 
   // An account, a key or the music folder (tools/omarock-account): the value
   // goes over stdin, never on a command line. One at a time.
@@ -3834,16 +3865,30 @@ Panel {
   }
 
   // omarock's settings file, followed as it changes (by the settings
-  // screen, the installer, or by hand).
+  // screen, the installer, or by hand). One that isn't settings is read as
+  // none (the defaults, and shell.json's), and isn't written over
+  // (settingsProblem) until it's fixed or moved aside: a setting saved would
+  // replace everything in it.
+  property string settingsProblem: ""
+  readonly property string settingsInvalidText: "settings.json isn't valid JSON: fix it or move it aside"
+  readonly property string settingsUnreadableText: "omarock can't read settings.json: fix it or move it aside"
   FileView {
     id: settingsFile
     path: root.configDir + "/settings.json"
     watchChanges: true
     printErrors: false
-    onLoaded: root.fileSettings = Settings.parse(text())
-    onLoadFailed: root.fileSettings = {}
+    onLoaded: {
+      var content = settingsFile.text()
+      root.settingsProblem = Settings.unreadable(content) ? root.settingsInvalidText : ""
+      root.fileSettings = Settings.parse(content)
+    }
+    onLoadFailed: function(error) {
+      root.settingsProblem = error === FileViewError.FileNotFound ? "" : root.settingsUnreadableText
+      root.fileSettings = {}
+    }
     onFileChanged: reload()
   }
+  onSettingsProblemChanged: if (root.settingsProblem !== "") root.say(root.settingsProblem)
 
   // Writes the settings file (writeSettings), and says why if it couldn't.
   StdinProcess {
@@ -4036,12 +4081,15 @@ Panel {
   // omarock's own folders are yours alone (700, and what's in them 600),
   // whatever an older omarock or a tool run by hand left: its settings, keys
   // and sign-ins, what you've played, the services and programs it installed,
-  // its caches. Once, as the panel loads.
+  // its caches. Once, as the panel loads. A walk of each folder that never
+  // follows a link, nor leaves the folder's filesystem: chmod -R follows a
+  // link named on its command line, so a folder swapped for a link would
+  // have had wherever it points made private instead.
   Job {
     id: ownPrivate
     deadline: 60000
     readonly property string home: Quickshell.env("HOME")
-    command: ["sh", "-c", 'for d; do [ -d "$d" ] && [ -n "$(find "$d" -perm /077 ! -type l -print -quit 2>/dev/null)" ] && chmod -R go= "$d"; done; exit 0',
+    command: ["sh", "-c", 'for d; do find "$d" -xdev ! -type l -perm /077 -exec chmod go= {} + 2>/dev/null; done; exit 0',
       "sh", root.configDir, home + "/.local/share/omarock", home + "/.local/state/omarock", home + "/.cache/omarock",
       home + "/.local/lib/omarock-mpris", home + "/.local/lib/omarock-soloist",
       home + "/.local/share/omarock-soloist", home + "/.cache/omarock-soloist"]
@@ -4402,6 +4450,7 @@ Panel {
         notes: root.settingNotes
         placeholders: root.settingPlaceholders
         notice: root.notice
+        blocked: root.settingsProblem
         wide: root.expanded
         foreground: root.foreground
         fontFamily: root.fontFamily
@@ -5426,7 +5475,11 @@ Panel {
   // reload drops it). Their size is fixed as they map too, which Hyprland
   // also floats. Should one tile anyway, a moment after it opens it's
   // floated and centered, as Omarchy's own scripts do it: the Lua
-  // dispatcher, else the old one.
+  // dispatcher, else the old one. Only a window that's this shell's: its
+  // class Quickshell's and its pid this process's, not any window with that
+  // title (another program can give its own any title). The old centering
+  // dispatcher takes no window, and centers the active one: only when the
+  // active window is that one.
   readonly property string windowRule: 'if omarock_window_rule then omarock_window_rule:set_enabled(false) end; '
     + 'omarock_window_rule = hl.window_rule({ match = { class = "^org.quickshell$", title = "^omarock(: Set up .*| keys)$" }, '
     + 'float = true, center = true })'
@@ -5459,12 +5512,14 @@ Panel {
     id: windowFloater
     deadline: 10000
     property string title: ""
-    command: ["timeout", "-k", "1", "8", "sh", "-c", 'w=$(hyprctl clients -j 2>/dev/null | jq -r --arg t "$1" '
-      + '\'first(.[] | select(.title == $t and (.floating | not)) | .address) // empty\' 2>/dev/null); [ -n "$w" ] || exit 0; '
+    command: ["timeout", "-k", "1", "8", "sh", "-c", 'w=$(hyprctl clients -j 2>/dev/null | jq -r --arg t "$1" --argjson p "$2" '
+      + '\'first(.[] | select(.title == $t and .class == "org.quickshell" and .pid == $p and (.floating | not)) | .address) // empty\' '
+      + '2>/dev/null); [ -n "$w" ] || exit 0; '
       + 'hyprctl dispatch "hl.dsp.window.float({ action = \\"on\\", window = \\"address:$w\\" })" >/dev/null 2>&1 '
       + '|| hyprctl dispatch setfloating "address:$w" >/dev/null 2>&1; '
       + 'hyprctl dispatch "hl.dsp.window.center({ window = \\"address:$w\\" })" >/dev/null 2>&1 '
-      + '|| hyprctl dispatch centerwindow >/dev/null 2>&1; exit 0', "sh", windowFloater.title]
+      + '|| { [ "$(hyprctl activewindow -j 2>/dev/null | jq -r \'.address // empty\' 2>/dev/null)" = "$w" ] '
+      + '&& hyprctl dispatch centerwindow >/dev/null 2>&1; }; exit 0', "sh", windowFloater.title, String(Quickshell.processId)]
   }
 
   // Saves the setup window's values (startSetup), one at a time, each over

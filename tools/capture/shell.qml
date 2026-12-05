@@ -493,6 +493,13 @@ ShellRoot {
         // The radio's local stations (favorites among them), in radio mode.
         radioLocal: p.radioMode && p.player.local ? p.player.local.map(function(st) { return String(st.name).trim() }) : [],
         spotifyMode: p.spotifyMode, spotifyError: p.spotifyMode ? p.player.lastError : "",
+        // SiriusXM's client: its service's address, whether it's there, and why not.
+        sxmClient: { baseUrl: p.clients.sxm.baseUrl, available: p.clients.sxm.available, lastError: p.clients.sxm.lastError },
+        // Why settings.json isn't written ("" when it is), and the settings
+        // screen's line saying so, as shown.
+        settingsProblem: p.settingsProblem,
+        settingsBlocked: p.settingsOpen && host.findNamed(host.settingsView(), "settingsBlocked")
+          && host.findNamed(host.settingsView(), "settingsBlocked").visible ? host.findNamed(host.settingsView(), "settingsBlocked").text : "",
         settingsOpen: p.settingsOpen, settingsEditing: p.settingsOpen ? host.settingsView().editing : "",
         settingsCursor: p.settingsOpen ? host.settingsView().cursor : -1,
         // The cursor is on its row's own button (a field's, beside it).

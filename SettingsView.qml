@@ -31,6 +31,9 @@ Rectangle {
   property var placeholders: ({})
   // The panel's notice ("Couldn't save …"), shown at the foot.
   property string notice: ""
+  // Why no setting can be saved now (the settings file isn't settings), or
+  // "": shown under the tabs, and a change isn't shown as made.
+  property string blocked: ""
   property int cursor: 0
   // The text setting being edited, or "".
   property string editing: ""
@@ -146,7 +149,7 @@ Rectangle {
   }
 
   function change(key, value) {
-    root.shownAs(key, value)
+    if (root.blocked === "") root.shownAs(key, value)
     root.changeRequested(key, value)
   }
 
@@ -313,11 +316,28 @@ Rectangle {
     }
   }
 
+  Text {
+    id: blockedLine
+    objectName: "settingsBlocked"
+    anchors.left: parent.left
+    anchors.right: parent.right
+    anchors.top: tabBar.bottom
+    anchors.margins: Style.space(4)
+    anchors.topMargin: Style.space(8)
+    visible: root.blocked !== ""
+    textFormat: Text.PlainText
+    text: root.blocked !== "" ? "✗ " + root.blocked + ". Until then, omarock reads it as no settings, and doesn't change it." : ""
+    color: Commons.Color.urgent
+    font.family: root.fontFamily
+    font.pixelSize: Style.font.caption
+    wrapMode: Text.WordWrap
+  }
+
   Flickable {
     id: flick
     anchors.left: parent.left
     anchors.right: parent.right
-    anchors.top: tabBar.bottom
+    anchors.top: blockedLine.visible ? blockedLine.bottom : tabBar.bottom
     anchors.bottom: footer.top
     anchors.margins: Style.space(4)
     anchors.topMargin: Style.space(10)

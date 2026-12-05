@@ -61,6 +61,7 @@ mpd with mpd's `null` output, or a private PipeWire.
 | `Places.js`, `places.tsv` | Where "Your area" is, and the regions near it, from GeoNames' cities of 15,000 people or more (`tools/build-places` makes the file) |
 | `TimeMachine.js`, `ChartClient.qml`, `YearPicker.qml`, `Keeper.js` | Time Machine: the year filter for Apple Music and Spotify (mpd's is `Mpd.yearPattern`), Billboard's year-end chart read from Wikipedia's wikitext, its songs found on Apple Music or Spotify (cached in `~/.cache/omarock/charts`), and the box that asks for the year (`t`); the panel keeps the queue to the year (`Panel.keepQueueInYear`, `MpdClient.removeAfterYear`); with a panel on each bar, one keeps the queue (`Keeper.js`, shared by them all) |
 | `StdinProcess.qml` | A command given its input on stdin, never its command line: how the panel writes its files (the settings, History, its caches) and sends HTTP |
+| `ListenerCheck.qml` | Whether every socket listening on a loopback port (omarock-spotify's, omarock-sxm's) is this account's, looked at just before each request (below, "Your account's alone") |
 | `Job.qml` | Every command the panel runs is one (StdinProcess too): a Process stopped past its deadline, and whose start that fails ends as an exit with code 127 and no output (below, "Bounded answers, finite helpers") |
 | `Fetch.qml`, `Reply.js` | HTTP for the panel, through curl, capped and on time, the request on curl's stdin; and the look over an answer from outside before it's parsed (pure, tested) |
 | `History.js`, `HistoryClient.qml` | History (`H`): what's been played here, from every source, in `~/.local/share/omarock/history.jsonl` (a line of JSON a play), for `historyDays`. `Panel.tickHistory` counts how long the song playing has been heard (half of it or 4 minutes; a station's song 30 s; the file-only `historyAfter` for tests); one panel adds plays (`Keeper.js`'s "history" job). Rows replay by where they were heard (`Panel.activateHistory`); `tools/omarock-history` reads it |
@@ -232,13 +233,20 @@ mpd with mpd's `null` output, or a private PipeWire.
   Origin), so of this account's connections the shim also closes one whose
   request has an `Origin` or `Sec-Fetch-` header, as every browser's does and
   omarock-spotify's and the Spotify apps' never do: it looks at the request
-  with `MSG_PEEK` (Soloist still reads all of it), for up to a second. The
-  other way round, the panel and the tools use 8720 and 8730 only once every
-  socket listening on the port, whatever its address, is this account's
-  (`ListenerCheck`, `held_by_other`): more than 127.0.0.1's and the
-  wildcard's take connections to 127.0.0.1 (IPv6's `::`, `::ffff:127.0.0.1`
-  and `::ffff:0.0.0.0`, listed only in `tcp6`). The panel looks before each
-  request, and when mpd starts a SiriusXM stream by itself.
+  with `MSG_PEEK` (Soloist still reads all of it), for up to a second.
+  The other way round, while omarock-spotify or omarock-sxm is down any
+  account can bind its port first, and would be sent omarock's requests. So
+  the panel looks at who listens on the port just before each request
+  (`ListenerCheck`), and sends nothing unless every listening socket on it,
+  whatever its address, is this account's: one on `::ffff:0.0.0.0` takes
+  127.0.0.1's connections too, and is listed only in `tcp6`, so no list of
+  addresses is safe (the tools' `held_by_other` has the same rule). mpd
+  connects to whatever holds omarock-sxm's port as well, so mpd playing a
+  SiriusXM stream, however it started (a media key, repeat-one connecting
+  again), gets the same look, and is stopped if another account holds it;
+  that stop is all mpd is sent. `--only listeners` plays the other account
+  with a process mapped to one of your subordinate uids (`/etc/subuid`), which
+  the kernel lists as that uid's; it's skipped on a machine without them.
 - **Your own files and programs.** omarock changes only what it can show is
   its own, and only as it was checked:
   - Files you may keep as symlinks (a dotfiles manager's: mpd.conf,
@@ -399,7 +407,8 @@ everything else:
   `fake-tailscale`, `fake-avahi-browse` and `fake-pactl` give the setup windows
   a tailnet's Mac, the bridges "on the network" that `$HOME/.fake-avahi` lists,
   and two outputs, `fake-hyprctl` stands in for the compositor (a window it
-  says is tiled gets floated). `ssh` and `scp` there fail at once: nothing
+  says is tiled gets floated, if it's this shell's: its class and pid;
+  `--only window-float`). `ssh` and `scp` there fail at once: nothing
   should reach another machine. The fake bridge pairs (API.md): `POST
   /v1/fake/pair {code, tries, seconds}` opens a code, as the Mac's installer would.
   The test HOME starts with Spotify and SiriusXM "set up"; `--only setup` sets

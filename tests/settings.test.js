@@ -40,6 +40,13 @@ test("the file parses to settings, or none; withValue changes one and keeps the 
   assert.deepEqual(Settings.withValue(null, "radio", false), { radio: false })
 })
 
+test("a file that isn't settings is unreadable, and isn't written over; an empty one is just none yet", () => {
+  for (const text of ["not json", '{"radio": true,}', "[1]", "null", "42", '"radio"', "{} x"])
+    assert.equal(Settings.unreadable(text), true, JSON.stringify(text))
+  for (const text of ["", " \n", undefined, null, "{}", '{"radio": true}\n'])
+    assert.equal(Settings.unreadable(text), false, JSON.stringify(text))
+})
+
 test("defaults cover the stored settings only: a source's switch, not the sound output's line", () => {
   assert.ok(!("tuiCommand" in Settings.defaults))
   assert.equal(Settings.defaults.maxLabelWidth, 300)

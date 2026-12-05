@@ -494,7 +494,10 @@ why: a Soloist build getting old, say). A change saves at once.
   ```
 
   (Before 0.6 they were keys on omarock's entry in `~/.config/omarchy/shell.json`;
-  those still apply until you change them.)
+  those still apply until you change them.) If an edit leaves it not valid JSON,
+  omarock reads it as no settings and doesn't write it, so nothing in it is lost;
+  the settings screen says so until it's fixed or moved aside. It can be a link
+  (stow, chezmoi): omarock writes to the file it points to.
 - **Accounts and keys** (the SiriusXM login, Spotify's Client ID and Soloist
   key, the bridge's token from pairing) each keep their own file in `~/.config/omarock`,
   readable only by you. (Soloist, Spotify's player, takes its key only on its

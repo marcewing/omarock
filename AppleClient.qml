@@ -176,10 +176,25 @@ Item {
       if (callback) callback(null, root.pointsHere ? root.pointsHereText : root.unreachableText)
       return
     }
-    if (root.loopbackPort > 0 && !listener.ours) {
-      if (callback) callback(null, listener.owner !== "" ? root.heldText : root.unreachableText)
+    // A service on this machine's loopback (omarock-spotify): who holds its
+    // port is looked at again before each request, as SiriusXM's is. The
+    // service can stop, and another account take the port, at any moment,
+    // so the last health check's look says nothing about now. The looks are
+    // answered in the order asked, so the requests still go in that order.
+    if (root.loopbackPort > 0) {
+      listener.verify(function() {
+        if (!root || typeof root.sendRequest !== "function") return
+        // The service's address changed while it looked: from the top, at
+        // the new one.
+        if (listener.checked !== root.loopbackPort) return root.request(method, path, body, callback, timeoutMs)
+        if (listener.ours) return root.sendRequest(method, path, body, callback, timeoutMs)
+        if (callback) callback(null, listener.owner !== "" ? root.heldText : root.unreachableText)
+      })
       return
     }
+    root.sendRequest(method, path, body, callback, timeoutMs)
+  }
+  function sendRequest(method, path, body, callback, timeoutMs) {
     var entry = { deadline: Date.now() + (timeoutMs || 10000), timedOut: false, path: path.split("?")[0],
       background: path.indexOf("&background=1") >= 0,
       sentAt: Date.now(), ahead: root.inflight.map(function(e) { return e.path }) }
@@ -220,6 +235,8 @@ Item {
       if (reply.status === 0) {
         if (root.reachable) root.dropouts++
         root.reachable = false
+        // Nothing answered: the port may change hands next.
+        if (root.loopbackPort > 0) listener.forget()
       }
       if (callback) callback(null, error)
     })
@@ -352,7 +369,7 @@ Item {
     }
   }
   function checkHealth(callback) {
-    if (root.loopbackPort > 0) return listener.verify(function() { root.checkHealthNow(callback) })
+    // (A loopback service's port is looked at by the request itself.)
     if (root.localHost === "") return root.checkHealthNow(callback)
     hostCheck.waiting = hostCheck.waiting.concat([callback || null])
     if (!hostCheck.running) {

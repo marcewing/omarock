@@ -63,16 +63,54 @@ Item {
     if (root.loopbackPort === 0) return then()
     listener.verify(function() {
       if (!root || typeof root.whenOurs !== "function") return
+      // The service's address changed while it looked (the settings read
+      // again): look at the new port, never send there on the old one's look.
+      if (listener.checked !== root.loopbackPort) return root.whenOurs(then, refused)
       if (listener.ours) return then()
       if (listener.owner !== "") {
         root.available = false
-        var file = root.mpd && root.mpd.currentSong ? String(root.mpd.currentSong.file || "") : ""
-        if (root.prefix !== "" && file.indexOf(root.prefix) === 0 && root.mpd.status.state === "play") root.mpd.send("stop")
+        if (root.mpdPlaying) root.mpd.send("stop")
       }
       refused(listener.owner !== ""
         ? "omarock-sxm's port (127.0.0.1:" + root.loopbackPort + ") is held by another account (uid " + listener.owner + "), so omarock doesn't use it"
         : "SiriusXM isn't running (omarock-sxm)")
     })
+  }
+
+  // mpd playing a SiriusXM stream, however it started: a channel tuned
+  // here, but also a media key, mpd-mpris or mpc, or repeat-one connecting
+  // again by itself once the stream dropped. Each of those connects mpd to
+  // whatever holds the port then, with no request of omarock's to check it
+  // first. So each time mpd starts playing one (its state going to play, or
+  // the stream starting over while it plays: another song id, or its clock
+  // behind where it would be by now), the port is looked at again, and mpd
+  // stops if another account holds it. The look is a local one, not an mpd
+  // command: mpd is sent nothing but that stop (it has deadlocked when sent
+  // more while a stream starts). A stream with nothing coming in, its clock
+  // standing still, is looked at again too, which costs only the look.
+  readonly property bool mpdPlaying: root.prefix !== "" && root.mpd !== null && root.mpd.status.state === "play"
+    && String(root.mpd.currentSong.file || "").indexOf(root.prefix) === 0
+  // The stream as last seen playing: { songId, elapsed, at }.
+  property var playedFrom: null
+  // (Each once the change has settled: mpd's status and the bindings on it
+  // change one after another.)
+  onMpdPlayingChanged: {
+    root.playedFrom = null
+    Qt.callLater(root.followPlay)
+  }
+  Connections {
+    target: root.mpd
+    function onMpdStatusChanged() { Qt.callLater(root.followPlay) }
+  }
+  function followPlay() {
+    if (!root || typeof root.whenOurs !== "function") return
+    if (!root.mpdPlaying) return
+    var s = root.mpd.status
+    var last = root.playedFrom
+    var seen = { songId: String(s.songId), elapsed: Number(s.elapsed) || 0, at: Date.now() }
+    root.playedFrom = seen
+    if (last && last.songId === seen.songId && seen.elapsed + 1 >= last.elapsed + (seen.at - last.at) / 1000) return
+    root.whenOurs(function() {}, function(why) { if (listener.owner !== "") root.lastError = why })
   }
 
   // HTTP through curl, capped and on time (Fetch.qml). timeoutMs: 10 s
@@ -102,7 +140,8 @@ Item {
           : reply.status === 0 ? "SiriusXM isn't running (omarock-sxm)"
           : (data && data.error ? String(data.error).slice(0, 300) : "") || "SiriusXM said " + reply.status
         // No answer: is the service still there? (Its art is shown only
-        // while it is.)
+        // while it is.) Its port may change hands meanwhile.
+        if (reply.status === 0) listener.forget()
         if (reply.status === 0 && path !== "/v1/health" && root.available) root.checkHealth()
         if (callback) callback(null, error)
       }

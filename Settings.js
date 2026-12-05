@@ -177,6 +177,21 @@ function parse(text) {
   return {}
 }
 
+// Whether the settings file has something in it that isn't settings: text
+// that isn't JSON, or JSON that isn't an object (a file edited by hand, a
+// merge gone wrong). Read, it's no settings (parse); written, the settings
+// would replace what's there, so the panel doesn't write it until it's
+// fixed or moved aside. An empty file is just no settings yet.
+function unreadable(text) {
+  if (String(text || "").trim() === "") return false
+  try {
+    var parsed = JSON.parse(text)
+    return !(parsed && typeof parsed === "object" && !Array.isArray(parsed))
+  } catch (e) {
+    return true
+  }
+}
+
 // The settings with one changed, as a new object.
 function withValue(file, key, v) {
   var out = {}
@@ -229,5 +244,5 @@ function shown(states) {
 
 if (typeof module !== "undefined") {
   module.exports = { schema: schema, tabs: tabs, groups: groups, pieces: pieces, defaults: defaults, stored: stored, value: value,
-    parse: parse, withValue: withValue, shown: shown }
+    parse: parse, unreadable: unreadable, withValue: withValue, shown: shown }
 }

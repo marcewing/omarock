@@ -316,6 +316,9 @@ def scenarios(host, output, socket_path, command_log, failures):
     elsewhere_scenario(host, socket_path, failures)
     reconnect_scenario(host, socket_path, failures)
     outages_scenario(host, socket_path, failures)
+    listeners_scenario(host, socket_path, failures)
+    settings_file_scenario(host, failures)
+    window_float_scenario(host, failures)
     apple_genres_scenario(host, output, socket_path, failures)
     apple_recent_scenario(host, output, socket_path, failures)
     apple_network_scenario(host, output, socket_path, failures)
@@ -4105,6 +4108,344 @@ def outages_scenario(host, socket_path, failures):
     host.call("settings", "{}")
 
 
+def waited(predicate, description, timeout=20):
+    """wait_for, as whether it came, not an exception."""
+    try:
+        wait_for(predicate, description, timeout)
+        return True
+    except RuntimeError:
+        return False
+
+
+# Another account's server: it listens, and says when it's given a connection.
+SQUATTER = r'''
+import socket, sys, threading
+s = socket.socket(socket.AF_INET6)
+s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, int(sys.argv[3]))
+s.bind((sys.argv[1], int(sys.argv[2])))
+s.listen(16)
+print(s.getsockname()[1], flush=True)
+def serve():
+    while True:
+        c, _ = s.accept()
+        print("connection", flush=True)
+        c.close()
+threading.Thread(target=serve, daemon=True).start()
+sys.stdin.read()
+'''
+
+
+def subordinate_ids():
+    """The first uid and gid of this account's subordinate ranges
+    (/etc/subuid, /etc/subgid): ids no account here has, which this account
+    may map a user namespace's root to (newuidmap). None without them."""
+    import pwd
+    names = (pwd.getpwuid(os.getuid()).pw_name, str(os.getuid()))
+    found = []
+    for path in ("/etc/subuid", "/etc/subgid"):
+        try: lines = Path(path).read_text().splitlines()
+        except OSError: return None
+        start = next((line.split(":")[1] for line in lines if line.count(":") == 2 and line.split(":")[0] in names), None)
+        if start is None: return None
+        found.append(int(start))
+    return found
+
+
+class Squatter:
+    """Another account holding a port on this machine, as the kernel sees it:
+    a process whose user namespace maps its root to a subordinate uid of this
+    account's, in this network namespace, so /proc/net/tcp lists its socket
+    as that uid's. It listens on an IPv6 address (::ffff:0.0.0.0 takes
+    127.0.0.1's connections; a specific address is IPv6's alone) and counts
+    the connections it's given. close() ends it."""
+    def __init__(self, ids, address, port=0):
+        uid, gid = ids
+        self.uid = uid
+        dual = address == "::" or address.startswith("::ffff:")
+        self.proc = subprocess.Popen(["unshare", f"--map-users=0:{uid}:1", f"--map-groups=0:{gid}:1", "--setuid", "0",
+                                      "--setgid", "0", sys.executable, "-I", "-c", SQUATTER, address, str(port), "0" if dual else "1"],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd="/")
+        line = self.proc.stdout.readline().strip()
+        if not line.isdigit():
+            self.close()
+            raise RuntimeError("the other account's server didn't start: " + (line or self.proc.stderr.read().strip()))
+        self.port = int(line)
+        self.connections = 0
+        threading.Thread(target=self._count, daemon=True).start()
+
+    def _count(self):
+        for line in self.proc.stdout:
+            if line.strip() == "connection": self.connections += 1
+
+    def close(self):
+        try: self.proc.stdin.close()
+        except OSError: pass
+        try: self.proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait(timeout=5)
+
+
+def listeners_scenario(host, socket_path, failures):
+    """Another account on this machine holding the port of omarock-sxm or
+    omarock-spotify (it bound it first, while the service was down): omarock
+    sends it nothing, and mpd doesn't play SiriusXM from it. Every listening
+    socket on the port counts, whatever its address: one on ::ffff:0.0.0.0
+    takes 127.0.0.1's connections, and was missed. mpd playing a SiriusXM
+    stream by itself (a media key, the stream starting over) is stopped
+    once the port is found held, and a request of Spotify's is checked
+    just before it goes, not on the last health check's look. "Another
+    account" is a process mapped to one of this account's subordinate uids."""
+    ids = subordinate_ids()
+    if not ids:
+        print("SKIP listeners: this account has no subordinate uids (/etc/subuid)", file=sys.stderr)
+        return
+    try:
+        Squatter(ids, "::1").close()
+    except RuntimeError as error:
+        print("SKIP listeners: " + str(error), file=sys.stderr)
+        return
+    held = f"is held by another account (uid {ids[0]}), so omarock doesn't use it"
+    host.call("open")
+    wait_for(lambda: host.state()["opened"], "open")
+    mpd_client(socket_path, "stop")
+    sxm_base = BRIDGE["sxm"]
+    path = BRIDGE["config"].parent / "settings.json"
+    saved = path.read_bytes() if path.exists() else None
+
+    # omarock-sxm's port held on ::ffff:0.0.0.0, and mpd told to play a
+    # channel from it by another client (a media key, mpc).
+    squatter = Squatter(ids, "::ffff:0.0.0.0")
+    try:
+        url = f"http://127.0.0.1:{squatter.port}"
+        path.write_text(json.dumps(dict(json.loads(saved or b"{}"), sxmService=url)))
+        host.call("close")
+        host.call("open")
+        wait_for(lambda: host.state()["sxmClient"]["baseUrl"] == url, "SiriusXM's service on the held port")
+        song = next(line[4:] for line in mpd_query(socket_path, f'addid "{url}/stream/ch-8"') if line.startswith("Id: "))
+        mpd_client(socket_path, f"playid {song}")
+        stopped = waited(lambda: mpd_state(socket_path)["state"] == "stop", "mpd stopped", timeout=8)
+        s = host.state()
+        check(stopped and s["sxmClient"]["lastError"].endswith(held) and not s["sxmClient"]["available"],
+              f"a SiriusXM stream from a port another account holds on ::ffff:0.0.0.0: mpd stopped ({stopped}), "
+              f"and why: {s['sxmClient']['lastError']!r}", failures)
+        # A media key plays it again: stopped again at once (not at the next
+        # health check, 5 s on).
+        mpd_client(socket_path, "play")
+        began = time.monotonic()
+        stopped = waited(lambda: mpd_state(socket_path)["state"] == "stop", "mpd stopped again", timeout=8)
+        took = time.monotonic() - began
+        check(stopped and took < 2.5, f"played again by another client: stopped again at once ({took:.1f} s)", failures)
+        check(squatter.connections == 0, f"nothing of omarock's reached it ({squatter.connections} connections)", failures)
+    finally:
+        squatter.close()
+        if saved is None: path.unlink(missing_ok=True)
+        else: path.write_bytes(saved)
+    mpd_client(socket_path, f"deleteid {song}")
+    host.call("close")
+    host.call("open")
+    wait_for(lambda: host.state()["sxmClient"]["baseUrl"] == sxm_base, "SiriusXM's own service again")
+
+    # SiriusXM playing from omarock-sxm, then another account listens on its
+    # port too (on ::1, beside it): the stream starting over by itself, as
+    # repeat-one does once it dropped, finds it, and stops.
+    host.call("setSource", "sxm")
+    wait_for(lambda: host.state()["sxmMode"] and host.state()["bar"]["playing"], "SiriusXM playing")
+    host.settle(2.5)
+    port = int(sxm_base.rsplit(":", 1)[1])
+    squatter = Squatter(ids, "::1", port)
+    try:
+        mpd_client(socket_path, "play")
+        began = time.monotonic()
+        stopped = waited(lambda: mpd_state(socket_path)["state"] == "stop", "mpd stopped", timeout=6)
+        took = time.monotonic() - began
+        check(stopped and took < 3 and host.state()["sxmClient"]["lastError"].endswith(held),
+              f"another account listening on omarock-sxm's port too, the stream started over: stopped at once ({stopped}, "
+              f"{took:.1f} s): {host.state()['sxmClient']['lastError']!r}", failures)
+    finally:
+        squatter.close()
+    wait_for(lambda: host.state()["sxmClient"]["available"], "omarock-sxm's port its own again", timeout=12)
+    mpd_client(socket_path, "play")
+    wait_for(lambda: host.state()["stateText"] == "SiriusXM · Playing", "SiriusXM playing again")
+    host.settle(1.5)
+    check(mpd_state(socket_path)["state"] == "play", "with the port omarock-sxm's alone, it plays on", failures)
+
+    # Spotify's service: a request after another account starts listening
+    # on its port (again on ::1, beside it) isn't sent, though the last
+    # health check found the port omarock-spotify's alone.
+    probes = [0]
+    def probe(path):
+        probes[0] += 1
+        name = f"listeners{probes[0]}"
+        host.call("probe", name, "spotify", "get", path, 5000)
+        wait_for(lambda: host.call("probeResult", name) not in ("null", ""), "Spotify's answer to " + path)
+        return json.loads(host.call("probeResult", name))
+    check(probe("/v1/library/playlists")["ok"], "Spotify answers while the port is omarock-spotify's alone", failures)
+    port = int(BRIDGE["spotify"].rsplit(":", 1)[1])
+    squatter = Squatter(ids, "::1", port)
+    try:
+        asked = len(spotify_requests("/v1/library/playlists"))
+        answer = probe("/v1/library/playlists")
+        check(not answer["ok"] and answer["error"].endswith(held) and len(spotify_requests("/v1/library/playlists")) == asked,
+              "another account listening on omarock-spotify's port too: the next request isn't sent: " + repr(answer), failures)
+    finally:
+        squatter.close()
+    check(probe("/v1/library/playlists")["ok"], "and once it's gone, the next one is", failures)
+    host.call("close")
+
+
+def settings_file_scenario(host, failures):
+    """omarock's settings file as people keep it. A link (a dotfiles
+    manager's: stow, chezmoi) is written through, to its file, which keeps
+    its mode, and stays a link; one into a folder that isn't there is left
+    alone, and says so. A file that isn't settings (text that isn't JSON) is
+    read as none, and isn't written over, by a setting changed or Time
+    Machine's year: the panel says why, the settings screen too, until it's
+    fixed."""
+    home = Path(host.env["HOME"])
+    path = BRIDGE["config"].parent / "settings.json"
+    saved = path.read_bytes() if path.exists() and not path.is_symlink() else None
+    dots = home / "dotfiles/omarock"
+    dots.mkdir(parents=True, exist_ok=True)
+    target = dots / "settings.json"
+    invalid = "settings.json isn't valid JSON: fix it or move it aside"
+
+    def reopen_settings():
+        host.call("close")
+        host.call("open")
+        wait_for(lambda: host.state()["opened"], "open")
+        host.call("press", ",")
+        wait_for(lambda: host.state()["settingsOpen"], "the settings open")
+        settings_cursor_to(host, "closeOnLeave")
+
+    def read(p):
+        try: return json.loads(p.read_text())
+        except (OSError, ValueError): return None
+
+    try:
+        # A link into the user's dotfiles: written through, the link kept.
+        target.write_text(json.dumps({"theirs": 1, "closeOnLeave": True}) + "\n")
+        target.chmod(0o644)
+        path.unlink(missing_ok=True)
+        path.symlink_to(target)
+        reopen_settings()
+        wait_for(lambda: host.state()["settingValues"]["closeOnLeave"] is True, "the setting read through the link")
+        host.call("press", "Space")
+        saved_through = waited(lambda: (read(target) or {}).get("closeOnLeave") is False, "the setting saved through the link", timeout=5)
+        check(saved_through and path.is_symlink() and os.readlink(path) == str(target)
+              and (read(target) or {}).get("theirs") == 1 and target.stat().st_mode & 0o777 == 0o644
+              and [p.name for p in dots.iterdir()] == ["settings.json"],
+              "settings.json a link: the setting saved to its file (mode kept, the rest kept, nothing left beside it), "
+              f"the link kept ({path.is_symlink()}, {read(target)}, {oct(target.stat().st_mode & 0o777)})", failures)
+
+        # A link into a folder that isn't there: left alone, and why.
+        gone = home / "gone/omarock/settings.json"
+        path.unlink()
+        path.symlink_to(gone)
+        reopen_settings()
+        host.call("press", "Space")
+        said = waited(lambda: host.state()["notice"].startswith("Couldn't save the settings: settings.json links to "),
+                      "the save refused", timeout=5)
+        check(said and host.state()["notice"].endswith(", in a folder that isn't there") and path.is_symlink()
+              and os.readlink(path) == str(gone) and not gone.parent.exists(),
+              "a link into a folder that isn't there: left as it is, and why: " + repr(host.state()["notice"]), failures)
+
+        # Not JSON (an edit by hand gone wrong): read as no settings, never
+        # written over, and said so.
+        path.unlink()
+        broken = '{"closeOnLeave": true,\n"theirs": 1\n'
+        path.write_text(broken)
+        reopen_settings()
+        problem = waited(lambda: host.state().get("settingsProblem") == invalid, "the file found unreadable", timeout=5)
+        s = host.state()
+        check(problem and s["settingsBlocked"].startswith("✗ " + invalid),
+              "settings.json not JSON: the settings screen says so: " + repr(s.get("settingsBlocked")), failures)
+        was = s["settingValues"]["closeOnLeave"]
+        host.call("press", "Space")
+        host.settle(1)
+        s = host.state()
+        check(path.read_text() == broken and s["notice"] == invalid and s["settingValues"]["closeOnLeave"] == was,
+              "a setting changed: the file left as it was, the setting too, and why: " + repr(s["notice"]), failures)
+        host.call("press", "Escape")
+        wait_for(lambda: not host.state()["settingsOpen"], "the settings close")
+        host.call("setSetting", "timeMachine", "true", "true")
+        wait_for(lambda: host.state()["timeMachine"]["enabled"], "Time Machine on")
+        host.call("press", "t")
+        wait_for(lambda: host.state()["timeMachine"]["picker"]["open"], "the year picker")
+        host.call("typeKeys", "1985")
+        host.call("press", "Return")
+        host.settle(1)
+        s = host.state()
+        check(path.read_text() == broken and s["timeMachine"]["year"] == 0 and s["notice"] == invalid,
+              "Time Machine's year: not saved, not picked, and why: " + repr((s["timeMachine"]["year"], s["notice"])), failures)
+        host.call("setSetting", "timeMachine", "false", "true")
+
+        # Fixed: saved again.
+        path.write_text(json.dumps({"theirs": 1, "closeOnLeave": True}) + "\n")
+        reopen_settings()
+        wait_for(lambda: host.state().get("settingsProblem") == "" and host.state()["settingValues"]["closeOnLeave"] is True,
+                 "the file read again")
+        check(host.state()["settingsBlocked"] == "", "fixed: the settings screen's line gone", failures)
+        host.call("press", "Space")
+        check(waited(lambda: (read(path) or {}).get("closeOnLeave") is False and (read(path) or {}).get("theirs") == 1,
+                     "saved again", timeout=5), "fixed: a setting saved again, the rest kept", failures)
+    finally:
+        host.call("close")
+        if path.is_symlink() or path.exists(): path.unlink()
+        if saved is not None: path.write_bytes(saved)
+        shutil.rmtree(home / "dotfiles", ignore_errors=True)
+
+
+def window_float_scenario(host, failures):
+    """A window of omarock's that Hyprland tiled is floated and centered, but
+    only one that's this shell's own (class org.quickshell, this process's
+    pid), not any window with its title: another program can give its own
+    any title. Hyprland's old centering dispatcher takes no window, and
+    centers the active one: only when that's omarock's."""
+    home = Path(host.env["HOME"])
+    tiled, active, old, log = (home / name for name in (".fake-hypr-tiled", ".fake-hypr-active", ".fake-hypr-old", "hyprctl.log"))
+    pid = BRIDGE["qs_pid"]
+
+    def keys_window(windows, active_window="", old_hyprland=False):
+        """The keys window opened while `clients -j` lists these windows
+        (title, class, pid), tiled: what was dispatched."""
+        tiled.write_text("".join("\t".join(map(str, w)) + "\n" for w in windows))
+        active.write_text(active_window)
+        if old_hyprland: old.touch()
+        else: old.unlink(missing_ok=True)
+        log.write_text("")
+        host.call("open")
+        wait_for(lambda: host.state()["opened"], "open")
+        host.call("press", "?")
+        wait_for(lambda: host.state()["keysOpen"], "the keys page")
+        host.call("press", "w")
+        wait_for(lambda: host.state()["keysWindow"]["open"], "the keys window")
+        waited(lambda: "clients -j" in log.read_text(), "the window looked for", timeout=5)
+        host.settle(1)
+        lines = log.read_text().splitlines()
+        host.call("close")
+        return [line for line in lines if line.startswith("dispatch ")]
+
+    try:
+        sent = keys_window([("omarock keys", "foot", 4242)])
+        check(sent == [], "another program's window titled omarock keys: left alone: " + repr(sent), failures)
+        sent = keys_window([("omarock keys", "org.quickshell", pid + 1)])
+        check(sent == [], "another Quickshell's window titled omarock keys: left alone: " + repr(sent), failures)
+        sent = keys_window([("omarock keys", "org.quickshell", pid)])
+        check('dispatch hl.dsp.window.float({ action = "on", window = "address:0xfake" })' in sent
+              and 'dispatch hl.dsp.window.center({ window = "address:0xfake" })' in sent,
+              "this shell's keys window, tiled: floated and centered: " + repr(sent), failures)
+        sent = keys_window([("omarock keys", "org.quickshell", pid)], active_window="0xother", old_hyprland=True)
+        check("dispatch setfloating address:0xfake" in sent and "dispatch centerwindow" not in sent,
+              "an older Hyprland, another window active: floated, not the active one centered: " + repr(sent), failures)
+        sent = keys_window([("omarock keys", "org.quickshell", pid)], active_window="0xfake", old_hyprland=True)
+        check("dispatch setfloating address:0xfake" in sent and "dispatch centerwindow" in sent,
+              "an older Hyprland, omarock's window active: floated and centered: " + repr(sent), failures)
+    finally:
+        for f in (tiled, active, old): f.unlink(missing_ok=True)
+        host.call("close")
+
+
 def argv_logger(work, names):
     """Stand-ins for the commands named, first on a PATH: each writes down its
     command line, then runs the real one. Returns their folder and the log."""
@@ -6393,7 +6734,7 @@ def setup_scenario(host, output, failures):
     # plays, then removed again. Hyprland tiles its window this time (as it
     # did once on the laptop): a moment later it's floated and centered.
     tiled, hyprctl_log = home / ".fake-hypr-tiled", home / "hyprctl.log"
-    tiled.write_text("omarock: Set up omarock's sound output")
+    tiled.write_text(f"omarock: Set up omarock's sound output\torg.quickshell\t{BRIDGE['qs_pid']}\n")
     open_window("sound", "sound")
     wait_for(lambda: hyprctl_log.exists() and 'hl.dsp.window.center({ window = "address:0xfake" })' in hyprctl_log.read_text(),
              "the window floated")
@@ -6607,6 +6948,11 @@ def setup_scenario(host, output, failures):
         check((s["settingsTabTips"].get("Apple Music •") or "").startswith("Apple Music: " + reason)
               and "appleUpdate:action:Fix…" in s["settingKinds"],
               f"Icecast {state}: the tab's dot says why, and Fix…: " + str(s["settingsTabTips"]), failures)
+        # From bridge 0.16.0 "taken" is also an Icecast of the user's own,
+        # which the bridge didn't start.
+        if state == "taken":
+            check((s["settingsTabTips"].get("Apple Music •") or "").endswith("It can be an Icecast of your own (brew services stop icecast)"),
+                  "Icecast taken: it says it can be the user's own Icecast, and how to stop it", failures)
     fake_bridge("icecast", {"state": "running"})
     host.call("close")
     open_settings()
@@ -6735,6 +7081,14 @@ def private_files_scenario(host, failures):
     (dirs[1] / "spotify").mkdir(exist_ok=True)
     (dirs[1] / "spotify").chmod(0o755)
     check(len(opened()) >= 9, "the test's folders start open to others, as 1.0.2 left them: " + repr(opened()), failures)
+    # One of the folders it makes private is a link (to a folder of the
+    # user's, open to others on purpose): the walk doesn't follow it.
+    linked, elsewhere = home / ".local/lib/omarock-mpris", home / "shared-on-purpose"
+    (elsewhere / "inside").mkdir(parents=True, exist_ok=True)
+    (elsewhere / "file").write_text("x\n")
+    for path, mode in ((elsewhere, 0o755), (elsewhere / "inside", 0o755), (elsewhere / "file", 0o644)): path.chmod(mode)
+    linked.parent.mkdir(parents=True, exist_ok=True)
+    linked.symlink_to(elsewhere)
     host.call("reload")
     wait_for(lambda: host.call("state", quiet=True) != "", "the widget again")
     try:
@@ -6742,6 +7096,11 @@ def private_files_scenario(host, failures):
     except RuntimeError:
         pass
     check(not opened(), "as omarock loads, its folders become yours alone (700, files 600): " + repr(opened()), failures)
+    modes = [oct(p.stat().st_mode & 0o777) for p in (elsewhere, elsewhere / "inside", elsewhere / "file")]
+    check(linked.is_symlink() and modes == ["0o755", "0o755", "0o644"],
+          "a folder of omarock's that's a link: what it points to is left as it is: " + repr(modes), failures)
+    linked.unlink()
+    shutil.rmtree(elsewhere)
     for d in dirs:
         (d / "from-an-older-omarock.json").unlink()
     # A setting saved: settings.json written anew, yours alone.
@@ -6775,9 +7134,10 @@ def private_files_scenario(host, failures):
         host.call("press", "Space"),
         wait_for(lambda: json.loads(settings.read_text() or "{}").get("closeOnLeave") == was, "and back")))
     kept = json.loads(settings.read_text() or "{}").get("appleStream")
-    check("settings.json.new" in lines and secret not in lines and kept == stream,
+    written = 'f="$1/settings.json"' in lines
+    check(written and secret not in lines and kept == stream,
           "a setting saved with the stream's address in the settings: the address kept, and on no command line"
-          + (" (it was on one)" if secret in lines else "") + ("" if "settings.json.new" in lines else " (no write logged)"), failures)
+          + (" (it was on one)" if secret in lines else "") + ("" if written else " (no write logged)"), failures)
     settings.write_text(json.dumps(saved))
     wait_for(lambda: host.state()["appleStream"] != stream, "the settings without the stream's address")
     host.call("press", "Escape")
@@ -7757,6 +8117,9 @@ def main():
                             elif name == "elsewhere": elsewhere_scenario(host, socket_path, failures)
                             elif name == "reconnect": reconnect_scenario(host, socket_path, failures)
                             elif name == "outages": outages_scenario(host, socket_path, failures)
+                            elif name == "listeners": listeners_scenario(host, socket_path, failures)
+                            elif name == "settings-file": settings_file_scenario(host, failures)
+                            elif name == "window-float": window_float_scenario(host, failures)
                             elif name == "bounded": bounded_scenario(host, failures)
                             elif name == "apple-genres": apple_genres_scenario(host, output, socket_path, failures)
                             elif name == "apple-recent": apple_recent_scenario(host, output, socket_path, failures)
