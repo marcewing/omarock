@@ -95,6 +95,7 @@ def main():
     renewal()
     token_file()
     sign_out()
+    sign_out_begun()
     queue_jump()
     web_pages()
     other_accounts()
@@ -339,6 +340,79 @@ def sign_out():
     except web.NotSignedIn:
         check("sign out: requests then need a new sign-in", True)
     check("sign out: twice is fine", service.post("logout", ["logout"], {}) == {"ok": True})
+
+
+def sign_out_begun():
+    """Sign out voids a sign-in begun before it: its page answered after
+    signs nothing in, nor does one whose tokens were on their way meanwhile.
+    And a sign-in's answer is taken once, within 10 minutes. The real
+    handler, on a spare port; Spotify's token service stood in for."""
+    import http.client
+    import json
+    import tempfile
+    import urllib.parse
+    web = service.spotify_web
+    folder = Path(tempfile.mkdtemp())
+    web.CONFIG, web.TOKENS = folder / "spotify.json", folder / "spotify-token.json"
+    web.CONFIG.write_text(json.dumps({"clientId": "test"}))
+    exchanging, go_on, hold = threading.Event(), threading.Event(), []
+
+    def token_request(fields):
+        if hold:
+            exchanging.set()
+            go_on.wait(10)
+        return {"access_token": "a", "refresh_token": "r", "expires_in": 3600}
+    web.token_request = token_request
+    server = service.ThreadingHTTPServer(("127.0.0.1", 0), service.Handler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def ask(path, headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+        conn.request("GET", path, headers=headers or {})
+        reply = conn.getresponse()
+        return reply.status, reply.read().decode()
+
+    def begin():
+        """A sign-in begun (GET /v1/login): its state."""
+        url = json.loads(ask("/v1/login", {"X-Omarock": "1"})[1])["url"]
+        return urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["state"][0]
+
+    def answer(state):
+        return ask("/callback?" + urllib.parse.urlencode({"state": state, "code": "c"}))[0]
+    try:
+        state = begin()
+        service.post("logout", ["logout"], {})
+        check("sign out: a sign-in begun before it, answered after, signs nothing in",
+              answer(state) == 400 and not web.TOKENS.exists(), str(web.TOKENS.exists()))
+
+        state, got = begin(), []
+        hold.append(True)
+        waiting = threading.Thread(target=lambda: got.append(answer(state)))
+        waiting.start()
+        exchanging.wait(10)
+        service.post("logout", ["logout"], {})
+        go_on.set()
+        waiting.join(15)
+        hold.clear()
+        check("sign out while a sign-in's tokens are on their way: they aren't kept",
+              exchanging.is_set() and got == [400] and not web.TOKENS.exists(), f"{got} {web.TOKENS.exists()}")
+
+        state = begin()
+        first, again = answer(state), answer(state)
+        check("a sign-in's answer is taken once", first == 200 and again == 400 and web.TOKENS.exists(), f"{first} {again}")
+        service.post("logout", ["logout"], {})
+
+        state = begin()
+        service.WEB.pending_login["at"] = time.monotonic() - getattr(service, "LOGIN_FOR", 600) - 1
+        check("a sign-in page answered after 10 minutes signs nothing in",
+              answer(state) == 400 and not web.TOKENS.exists(), str(web.TOKENS.exists()))
+    finally:
+        go_on.set()
+        web.token_request = REAL_TOKEN
+        service.WEB.pending_login = None
+        server.shutdown()
+        server.server_close()
 
 
 

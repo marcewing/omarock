@@ -101,7 +101,8 @@ By hand, run the tools from your omarock clone: the plugin's folder,
      sudo ufw delete allow from 192.168.1.0/24 to any port 5353 proto udp
      ```
 6. **Sign in to the Web API:** `tools/omarock-sp login`. It opens Spotify's
-   sign-in page; afterwards `tools/omarock-sp health` says `"authorized": true`.
+   sign-in page, to finish within 10 minutes; afterwards `tools/omarock-sp
+   health` says `"authorized": true`.
 7. **Switch Spotify on** in omarock's settings (`,` in the panel). A Spotify
    button appears in the panel, and `m` goes around to it. The settings also
    change the Client ID and the Soloist key later, and sign you in again.
@@ -158,8 +159,9 @@ By hand, run the tools from your omarock clone: the plugin's folder,
   isn't started until it's checked: **Update…**, or `tools/update-soloist check`.
 - **The Web API sign-in lasts 6 months.** omarock's settings show when it ends,
   on the Spotify tab. Then **Sign in** there, or run `tools/omarock-sp login` again.
-  **Sign out** there forgets it (Spotify's player stays paired: **Remove…** takes
-  everything off).
+  **Sign out** there forgets it, and any sign-in begun before it: a sign-in
+  page still open signs nothing in once you've signed out (Spotify's player
+  stays paired: **Remove…** takes everything off).
 - **Logs:** `journalctl --user -u omarock-spotify -u omarock-soloist`.
 
 ## Secrets and the network

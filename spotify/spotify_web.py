@@ -298,15 +298,19 @@ def authorize_url():
     url = ACCOUNTS + "/authorize?" + urllib.parse.urlencode({
         "client_id": client_id, "response_type": "code", "redirect_uri": redirect, "scope": SCOPES,
         "code_challenge_method": "S256", "code_challenge": challenge, "state": state})
-    return url, {"verifier": verifier, "state": state}
+    return url, {"verifier": verifier, "state": state, "signed_out": signed_out, "at": time.monotonic()}
 
 
 def finish_login(code, pending):
-    """The sign-in page's answer (its code): get and keep the tokens."""
+    """The sign-in page's answer (its code): get and keep the tokens, unless
+    you signed out since the page was opened."""
     client_id, redirect = config()
     data = token_request({"grant_type": "authorization_code", "code": code, "redirect_uri": redirect,
                           "client_id": client_id, "code_verifier": pending["verifier"]})
-    save_tokens(stored(data))
+    with renewing:
+        if pending.get("signed_out", signed_out) != signed_out:
+            raise NotSignedIn("you signed out after this sign-in began: sign in again")
+        save_tokens(stored(data))
     return data.get("scope", "")
 
 
@@ -353,8 +357,11 @@ def signed_in_at():
 
 
 # One renewal at a time. Requests that arrive together (the panel opening)
-# would each renew, spending the refresh token, and race on the file.
+# would each renew, spending the refresh token, and race on the file. A
+# sign-in's tokens are saved under it too, so they and Sign out come in turn.
 renewing = threading.Lock()
+# Sign-outs so far: a sign-in begun before the last one saves nothing.
+signed_out = 0
 
 
 def access_token():
@@ -372,8 +379,11 @@ def access_token():
 
 
 def sign_out():
-    """Forget the sign-in: the next request is NotSignedIn until a new one."""
+    """Forget the sign-in, and any begun before now: the next request is
+    NotSignedIn until a new one."""
+    global signed_out
     with renewing:
+        signed_out += 1
         TOKENS.unlink(missing_ok=True)
 
 

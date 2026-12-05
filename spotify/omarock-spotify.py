@@ -23,8 +23,9 @@ Also:
   `omarchy-shell media` can pause it, skip and so on. From when mpd plays
   until Spotify plays again, it offers nothing, so the keys act on mpd.
 - Spotify's sign-in ends after 6 months: GET /v1/login gives the page to open,
-  and /callback takes Spotify's answer (this port is the app's redirect URI).
-  POST /v1/logout forgets it (Soloist stays paired).
+  and /callback takes Spotify's answer (this port is the app's redirect URI),
+  once, within 10 minutes. POST /v1/logout forgets it, and voids a sign-in
+  begun before it (Soloist stays paired).
 
     omarock-spotify.py [--port 8730]
 """
@@ -54,6 +55,7 @@ SOLOIST_DATA = Path.home() / ".local/share/omarock-soloist"
 BUS_CONF = Path.home() / ".local/share/omarock/audio/omarock-bus.conf"
 SETTINGS = Path.home() / ".config/omarock/settings.json"
 SIGN_IN_DAYS = 182
+LOGIN_FOR = 600  # seconds a sign-in page begun here may take
 # What the panel is given: each name or text at most TEXT_MOST characters
 # (Spotify's longest are a few hundred), a list in one at most LIST_MOST
 # long, an image's address at most URL_MOST; an album at most ALBUM_TRACKS
@@ -569,6 +571,7 @@ class Web:
         self.library = None
         self.library_at = 0.0
         self.pending_login = None
+        self.signing = threading.Lock()  # for pending_login, taken once
         self.artists = {}  # (id, source) -> (when, page)
 
     def get(self, path):
@@ -965,12 +968,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(500, {"error": f"omarock-spotify failed: {e}"})
 
     def callback(self, query):
-        pending = WEB.pending_login
-        ok = pending and query.get("state") == pending["state"] and query.get("code")
+        # The sign-in begun here, used once, within LOGIN_FOR; and one begun
+        # before Sign out saves nothing (finish_login).
+        with WEB.signing:
+            pending = WEB.pending_login
+            ok = bool(pending and query.get("state") == pending["state"] and query.get("code"))
+            if ok:
+                WEB.pending_login = None
+        if ok and time.monotonic() - pending.get("at", 0) > LOGIN_FOR:
+            ok, query = False, {"error": "that sign-in page is too old: sign in again"}
         if ok:
             try:
                 spotify_web.finish_login(query["code"], pending)
-                WEB.pending_login = None
                 WEB.me = None
                 log("signed in to Spotify again")
                 page = "<h2>omarock is signed in to Spotify.</h2><p>You can close this tab.</p>"
@@ -988,7 +997,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "status":
                 return long_poll(query.get("since"))
             if path == "login":
-                url, WEB.pending_login = spotify_web.authorize_url()
+                url, pending = spotify_web.authorize_url()
+                with WEB.signing:
+                    WEB.pending_login = pending
                 return {"url": url}
             if path == "search":
                 return WEB.search(query.get("q", ""), query.get("scope", "all"), int(query.get("limit", 8)))
@@ -1055,7 +1066,11 @@ def web_play(body):
 def post(path, parts, body):
     seq = SOLOIST.seq
     if path == "logout":
-        # The Web API's sign-in only: Soloist stays paired to the account.
+        # The Web API's sign-in only: Soloist stays paired to the account. A
+        # sign-in begun before this goes too, even one whose page is done and
+        # whose tokens are on their way (spotify_web.finish_login).
+        with WEB.signing:
+            WEB.pending_login = None
         spotify_web.sign_out()
         with WEB.lock:
             WEB.me, WEB.library, WEB.library_at = None, None, 0.0
