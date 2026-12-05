@@ -218,6 +218,8 @@ head2 "omarock's sound output (the audio bus; optional)"
 if [[ -f $HOME/.local/share/omarock/audio/omarock-bus.conf ]]; then
   pin=$(grep -o 'target.object = "[^"]*"' "$HOME/.local/share/omarock/audio/omarock-bus.conf" | cut -d'"' -f2)
   ok "installed, pinned to $pin"
+  if [[ -s $HOME/.config/omarock/audio-output-device.json ]]; then ok "and to the device it was (its port, its serial number)"
+  else note "pinned by the output's name alone (installed before omarock kept its device): ./install sound, or Update… on the Sound tab of omarock's settings, pins the device too"; fi
   if pactl list sinks short 2>/dev/null | awk '{print $2}' | matches -x -- "$pin"; then ok "that output is connected"; else note "that output isn't connected now: the bus waits, silent"; fi
   if active omarock-bus; then ok "omarock-bus is running"; else bad "omarock-bus isn't running: systemctl --user start omarock-bus"; fi
   if active omarock-guard; then ok "omarock-guard is running"; else note "omarock-guard isn't running: systemctl --user start omarock-guard"; fi
