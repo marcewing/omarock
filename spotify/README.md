@@ -74,9 +74,12 @@ By hand, run the tools from your omarock clone: the plugin's folder,
    built to work with omarock's shim (below), and not expired. It installs it,
    starts it with the shim, and watches its log, where the shim says it handed
    Soloist its key and guards its control port. Only then does Soloist's unit
-   start that build (its hash is kept in `~/.local/lib/omarock-soloist/soloist.sha256`),
-   and a copy is kept: a build that doesn't pass is swapped back for the last
-   one that did.
+   start that build (its hash is kept in `~/.local/lib/omarock-soloist/soloist.sha256`;
+   the unit runs the very file it hashed, from the one open of it), and a copy
+   is kept: a build that doesn't pass is swapped back for the last one that
+   did. What's checked and installed is one read of the download, copied into
+   omarock's own folder first, so a file put in its place meanwhile isn't what's
+   installed; nor is a download that changed after you were shown it.
 5. **Pair Soloist with your account, once.** Open Spotify on a phone or computer
    on the same network, choose your machine's name under *Connect to a device*,
    and play something. Soloist keeps the sign-in.

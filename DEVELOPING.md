@@ -70,7 +70,7 @@ mpd with mpd's `null` output, or a private PipeWire.
 | `apple-bridge/` | The Apple Music bridge, a macOS app, and its API (`API.md`) |
 | `patches/` | The mpd-mpris patch that makes Apple Music's stream play well, and the mpd one (merged upstream) |
 | `tools/` | Installers (`install-audio`, `install-spotify`, `install-sxm`, `update-soloist`, `build-mpd-mpris`; `pin-sxm` writes `sxm/requirements.txt`), CLIs (`omarock-am`, `omarock-sp`, `omarock-volume`, `omarock-account`, `omarock-sources`, `omarock-resolve`), the panel's cover fetcher (`omarock-art`), and the test harness (`capture/`) |
-| `tests/` | node tests for the pure helpers, and `test_art.py` for `tools/omarock-art` |
+| `tests/` | node tests for the pure helpers, `test_art.py` for `tools/omarock-art`, and `test_install_files.py` for how `./install` changes your files |
 
 ## How it works
 
@@ -232,7 +232,44 @@ mpd with mpd's `null` output, or a private PipeWire.
   Origin), so of this account's connections the shim also closes one whose
   request has an `Origin` or `Sec-Fetch-` header, as every browser's does and
   omarock-spotify's and the Spotify apps' never do: it looks at the request
-  with `MSG_PEEK` (Soloist still reads all of it), for up to a second.
+  with `MSG_PEEK` (Soloist still reads all of it), for up to a second. The
+  other way round, the panel and the tools use 8720 and 8730 only once every
+  socket listening on the port, whatever its address, is this account's
+  (`ListenerCheck`, `held_by_other`): more than 127.0.0.1's and the
+  wildcard's take connections to 127.0.0.1 (IPv6's `::`, `::ffff:127.0.0.1`
+  and `::ffff:0.0.0.0`, listed only in `tcp6`). The panel looks before each
+  request, and when mpd starts a SiriusXM stream by itself.
+- **Your own files and programs.** omarock changes only what it can show is
+  its own, and only as it was checked:
+  - Files you may keep as symlinks (a dotfiles manager's: mpd.conf,
+    bindings.lua, settings.json) are replaced through the link, which stays:
+    a new copy beside the file it leads to, with its mode, renamed over it all
+    at once, and only if it still holds what was read. Keys, tokens and
+    logins never go through a link (`write_private` refuses one).
+  - A settings.json or siriusxm.json that doesn't parse (a hand edit) isn't
+    written over, which would lose the rest of it: the panel and the tools say
+    so instead.
+  - A drop-in of omarock's starts `# omarock:`. One of yours with the same
+    name stays, and omarock's goes beside it as `omarock-NAME.conf`; only
+    omarock's are replaced or taken out.
+  - Making files yours alone is one `find` walk that never follows a link
+    (`chmod -R` follows one named to it), and for mpd's database, state and
+    sticker files, those files alone, not the folder they're in (often one
+    other programs share).
+  - Things are acted on by what they are, not by a name or a number that
+    could be another's by then: Soloist's process by its unit's main pid, not
+    by its name; mpd's songs by id (`mpd_deleteids`), not position; a setup
+    run by its pid and start time; a PipeWire link by its serial, checked
+    just before it's cut; omarock's windows by their class and the shell's
+    pid.
+  - Soloist runs from the very file its unit hashed (open on fd 3, run as
+    `/proc/self/fd/3`; the shim names it `soloist` again), and a download is
+    checked and installed from one open of it.
+  - The audio guard holds the bus to the output `tools/install-audio` pinned
+    (`~/.config/omarock/audio-output`), whatever the bus's own settings say.
+  - curl in the tools ignores `~/.curlrc` and proxy settings (`-q
+    --noproxy '*'`), as the panel's does: requests carry tokens, and go to
+    loopback or the Mac.
 - **Covers, fetched and checked outside the shell.** Qt's `Image` reads a
   remote image whole, with no limit on its size or on how long it takes, then
   decodes whatever its bytes say it is (Omarchy's Qt reads SVG, PDF, TIFF and
@@ -308,7 +345,8 @@ mpd with mpd's `null` output, or a private PipeWire.
   and its log has to say within 30 s that the shim handed over the key and
   guards the control port and the discovery port (it reaches each once from
   this machine). Its hash goes into `soloist.sha256`, which the unit checks
-  at every start (exit 79 for anything else), with `soloist.checking` beside
+  at every start, on the open file it then runs (exit 79 for anything else),
+  with `soloist.checking` beside
   it until the check passes; then a copy is kept. A build that fails, or whose
   check is cut short, is swapped back for the last good one, and one whose
   check never finished (`soloist.checking` left over) isn't started.
@@ -325,6 +363,7 @@ tools/capture/capture.py --bus --only bus-volume        # with a private PipeWir
 python3 -I audio/test-bus.py
 python3 -I spotify/test_service.py
 python3 -I tests/test_art.py
+python3 -I tests/test_install_files.py                  # ./install's file helpers, in a scratch home
 python3 -I spotify/test_soloist_shim.py
 dbus-run-session -- python3 -I spotify/test_mpris.py
 apple-bridge/test-scripts.zsh                           # on a Mac: the bridge scripts
@@ -410,8 +449,16 @@ only on loopback, and stops any Icecast of its own found listening elsewhere (he
 `"icecast": "exposed"`, a Fix in the settings). Only a check that finished lets it run
 (0.15.2): a file it can't read, or that isn't UTF-8, and a listing of Icecast's sockets
 that may be incomplete stop it too (`"unchecked"`), and it rewrites only a file that
-isn't there or has its marker. `apple-bridge/test-icecast.zsh` checks configs that pass
-and fail, and runs scratch Icecasts to see where they listen.
+isn't there or has its marker. From 0.16.0 it reads, checks and rewrites `icecast.xml`
+through one open of it (never a link, another kind of file, or one with other links to
+it), starts Icecast with exactly the bytes it checked (a copy no name leads to, on
+Icecast's stdin: `icecast -c /dev/stdin`), and records the Icecast it started (pid and
+start time, in the support folder's `icecast.launch`): only that one is sent anything, or
+stopped. Any other Icecast on the port, yours (brew services) or another account's, is
+`"taken"`, left running, and named in the log. `apple-bridge/test-icecast.zsh` checks
+configs that pass and fail, runs scratch Icecasts to see where they listen, and races a
+swapped config against the bridge's check; `test-stream.zsh` uses the bridge's own
+Support.swift, with a scratch support folder (`OMAROCK_BRIDGE_SUPPORT`).
 
 It drives the panel with real key presses (QtTest's event injector) and clicks,
 saves screenshots, and fails on any QML warning from the plugin, or if the panel
