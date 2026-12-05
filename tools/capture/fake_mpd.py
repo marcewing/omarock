@@ -466,7 +466,9 @@ class Fake:
             self.check_name(rest[0])
             # Like mpd, a stream URL can go in a playlist too.
             if not self.song_by_file(rest[1]) and "://" not in rest[1]: raise ValueError("No such directory")
-            self.stored.setdefault(rest[0], []).append(rest[1])
+            # A position, as mpd has taken since 0.23.1.
+            entries = self.stored.setdefault(rest[0], [])
+            entries.insert(int(rest[2]) if len(rest) > 2 else len(entries), rest[1])
             self.touch(rest[0])
             return []
         if name == "searchaddpl":

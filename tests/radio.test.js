@@ -8,9 +8,9 @@ const kexp = { stationuuid: "u2", name: "KEXP 90.3", url_resolved: "http://live-
   tags: "indie", state: "Washington", codec: "AAC+", bitrate: 64, hls: 0 }
 const hlsOnly = { stationuuid: "u3", name: "iHeart Café", url_resolved: "http://x/hls.m3u8", tags: "", state: "", codec: "AAC", hls: 1 }
 
-test("a queued station carries its uuid after #, which the server never sees", () => {
+test("a queued station carries its uuid after #, which the relay never sees", () => {
   const url = Radio.streamUrl(wjrr)
-  assert.equal(url, "https://stream.revma.ihrhls.com/zc593#omarock-radio=u1")
+  assert.equal(url, Radio.relayUrl("https://stream.revma.ihrhls.com/zc593") + "#omarock-radio=u1")
   assert.equal(Radio.uuidOf(url), "u1")
   assert.equal(Radio.isRadio("iTunes Music/x.mp3"), false)
 })
@@ -136,4 +136,17 @@ test("only Radio Browser's own servers are asked", () => {
   for (const name of ["evil.example", "de1.api.radio-browser.info.evil.example", "de1.api.radio-browser.info/x",
     "x@de1.api.radio-browser.info", "", null, undefined, 7])
     assert.equal(Radio.serverOk(name), false, String(name))
+})
+
+test("stations play through omarock-radio: its address, the stream's in base64url, the marker after", () => {
+  const station = { url_resolved: "https://kexp.streamguys1.com/kexp160.aac", stationuuid: "u-1" }
+  const file = Radio.streamUrl(station)
+  assert.equal(file, "http://127.0.0.1:8740/s/aHR0cHM6Ly9rZXhwLnN0cmVhbWd1eXMxLmNvbS9rZXhwMTYwLmFhYw#omarock-radio=u-1")
+  assert.equal(Radio.uuidOf(file), "u-1")
+  assert.ok(Radio.isRadio(file) && Radio.relayed(file))
+  assert.ok(!Radio.relayed(station.url_resolved + "#omarock-radio=u-1"))
+  assert.equal(Radio.streamUrl(station, "http://127.0.0.1:9999/"), "http://127.0.0.1:9999/s/aHR0cHM6Ly9rZXhwLnN0cmVhbWd1eXMxLmNvbS9rZXhwMTYwLmFhYw#omarock-radio=u-1")
+  for (const u of ["http://a.example/ü?x=1&y=2#f", "http://例え.jp/ストリーム", "http://x/😀", ""])
+    assert.equal(Buffer.from(Radio.base64url(u), "base64url").toString("utf8"), u)
+  assert.ok(!/[^A-Za-z0-9_-]/.test(Radio.base64url("http://a.example/ü?x=1&y=2")))
 })

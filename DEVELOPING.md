@@ -68,6 +68,7 @@ mpd with mpd's `null` output, or a private PipeWire.
 | `audio/` | The optional PipeWire bus (one volume, one pinned output) and its guard: "omarock's sound output" in the settings |
 | `spotify/` | omarock-spotify (the bridge API for Spotify), Soloist's unit and the shim loaded into Soloist (`omarock-soloist-shim.c`: its key off its command line, its control port for your account alone), the Web API client, MPRIS |
 | `sxm/` | omarock-sxm, the SiriusXM relay |
+| `radio/` | omarock-radio, the relay mpd plays internet radio through: public servers only (below, "Stations, through public servers only") |
 | `apple-bridge/` | The Apple Music bridge, a macOS app, and its API (`API.md`) |
 | `patches/` | The mpd-mpris patch that makes Apple Music's stream play well, and the mpd one (merged upstream) |
 | `tools/` | Installers (`install-audio`, `install-spotify`, `install-sxm`, `update-soloist`, `build-mpd-mpris`; `pin-sxm` writes `sxm/requirements.txt`), CLIs (`omarock-am`, `omarock-sp`, `omarock-volume`, `omarock-account`, `omarock-sources`, `omarock-resolve`), the panel's cover fetcher (`omarock-art`), and the test harness (`capture/`) |
@@ -317,6 +318,39 @@ mpd with mpd's `null` output, or a private PipeWire.
   `tests/test_art.py` runs the helper against `tools/capture/fake_art.py`'s
   good and hostile art, and `--only remote-art` checks the panel with it
   (below).
+- **Stations, through public servers only.** A station's stream address
+  comes from Radio Browser, anyone's to edit, and mpd connects wherever an
+  address says, follows any redirect, and plays a playlist's entries from
+  wherever they point: a router's page, a NAS, a cloud's metadata service,
+  this machine. So mpd plays omarock's stations through omarock-radio
+  (`radio/`, a user service on 127.0.0.1:8740): `Radio.streamUrl` queues
+  its address, `/s/` and the station's in base64url, with the
+  `#omarock-radio=<uuid>` marker after it as before. It connects with
+  omarock-art's own checks (public addresses only, the address checked is the
+  one connected to, each of up to 5 redirects checked again), refuses a
+  playlist by its type or first bytes, passes the stream's type, ICY headers
+  and bytes through, and sends the station only mpd's User-Agent and
+  Icy-MetaData. Like omarock-sxm, it answers only this account, and no web
+  page (its Host, no `Origin` or `Sec-Fetch-`); and the panel tunes, plays
+  and reconnects a station only while this account holds its port
+  (`RadioClient.whenOurs`, a `ListenerCheck`), and stops mpd playing one from
+  a port another account holds. Stations queued or kept as favorites before
+  it move to it once, by one panel (`RadioClient.moveToRelay`, Keeper.js's
+  "radio-relay"); one mpd plays from before is stopped and tuned again
+  through it. `radio/test_relay.py` runs it against stand-in stations;
+  `--only radio-relay` and the listeners scenario check the panel. The
+  harness runs the real one on a scratch port (`radioRelay`, file only).
+- **The bridge's token, for its bridge alone.** Any machine on the network
+  can advertise itself as a bridge, and an address can change hands, so the
+  token goes only to the bridge it was paired with: `bridge-origin` beside
+  it (scheme://host:port, written by `omarock-account bridge-pair`; a token
+  from before is bound to the bridge apple.json named when anything first
+  looks, `bridge-bind`, before an address can change). omarock-account,
+  `./install`, omarock-am, the doctor and the panel (`AppleClient.tokenOrigin`)
+  send it nowhere else; another address, even the same Mac's by another name,
+  pairs first. The settings say "Paired" only once the bridge has taken the
+  token on a request that needs one. `tests/test_bridge_token.py`, and the
+  apple-network scenario.
 - **The Mac's .local name, checked.** Any account here can publish a .local
   name through avahi while the Mac is away, and would then get what's sent
   to it: the bridge's token, a pairing code, the stream's secret.
@@ -372,6 +406,8 @@ python3 -I audio/test-bus.py
 python3 -I spotify/test_service.py
 python3 -I tests/test_art.py
 python3 -I tests/test_install_files.py                  # ./install's file helpers, in a scratch home
+python3 -I tests/test_bridge_token.py                   # the bridge's token goes only to the bridge it came from
+python3 -I radio/test_relay.py                          # omarock-radio: public servers only, no playlists
 python3 -I spotify/test_soloist_shim.py
 dbus-run-session -- python3 -I spotify/test_mpris.py
 apple-bridge/test-scripts.zsh                           # on a Mac: the bridge scripts

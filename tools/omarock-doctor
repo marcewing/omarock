@@ -188,6 +188,26 @@ mapfile -t open < <(open_to_others "$HOME/.config/omarock" "$HOME/.local/share/o
 if ((${#open[@]})); then note "omarock's files are readable by every account here, in ${open[*]}: omarock makes them yours alone as it loads (or ./install)"
 else ok "omarock's files are yours alone"; fi
 
+if [[ $(setting radio true) == true ]]; then
+  head2 "Internet radio"
+  # mpd plays the stations through omarock-radio, which connects only to
+  # public servers (radio/README.md).
+  relay=$(setting radioRelay http://127.0.0.1:8740)
+  if [[ ! -f $HOME/.config/systemd/user/omarock-radio.service ]]; then
+    bad "omarock-radio, which mpd plays the stations through, isn't installed: ./install radio"
+  else
+    active omarock-radio && ok "omarock-radio is running" || bad "omarock-radio isn't running: journalctl --user -u omarock-radio"
+    c=$(cat "$HOME/.local/share/omarock/radio/INSTALLED" 2>/dev/null)
+    if [[ -n $c ]] && git -C "$(dirname "$0")/.." rev-parse -q --verify "$c^{commit}" >/dev/null 2>&1 \
+      && ! git -C "$(dirname "$0")/.." diff --quiet "$c" HEAD -- radio/omarock-radio.py radio/omarock-radio.service tools/omarock-art 2>/dev/null; then
+      note "this clone has a newer omarock-radio: ./install radio updates it"
+    fi
+  fi
+  if uid=$(held_by_other "$relay"); then
+    bad "another account (uid $uid) holds omarock-radio's port, so omarock plays no station: it could have bound it while omarock-radio was down"
+  fi
+fi
+
 head2 "omarock's sound output (the audio bus; optional)"
 if [[ -f $HOME/.local/share/omarock/audio/omarock-bus.conf ]]; then
   pin=$(grep -o 'target.object = "[^"]*"' "$HOME/.local/share/omarock/audio/omarock-bus.conf" | cut -d'"' -f2)

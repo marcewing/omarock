@@ -64,6 +64,115 @@ Item {
   // Image only ever shows its files): whether a song's art has one to show.
   property var covers: null
 
+  // omarock-radio, the relay on this machine that mpd plays stations
+  // through (radio/): it connects only to public servers. Used only while
+  // this account holds its port (ListenerCheck): another account binding it
+  // first would choose what mpd plays, and where mpd goes next.
+  property string relay: Radio.RELAY
+  readonly property int relayPort: {
+    var m = /^http:\/\/127\.0\.0\.1:(\d+)\/*$/.exec(root.relay)
+    return m ? parseInt(m[1], 10) : 0
+  }
+  ListenerCheck { id: relayListener; port: root.relayPort }
+  // Whether the relay was found running, at the last look.
+  readonly property bool relayKnown: relayListener.checked === root.relayPort && root.relayPort > 0 && !relayListener.running
+  readonly property bool relayRunning: root.relayKnown && relayListener.ours
+  readonly property string relayOwner: relayListener.owner
+  // then(), once this account is found holding the relay's port, looked at
+  // just before; else refused(why). Held by another account while mpd plays
+  // a station through it, mpd stops.
+  function whenOurs(then, refused) {
+    if (root.relayPort === 0) return refused("omarock-radio's address isn't on this machine")
+    relayListener.verify(function() {
+      if (!root || typeof root.whenOurs !== "function") return
+      if (relayListener.checked !== root.relayPort) return root.whenOurs(then, refused)
+      if (relayListener.ours) return then()
+      if (relayListener.owner !== "" && root.mpdOnRelay) root.mpd.send("stop")
+      refused(relayListener.owner !== ""
+        ? "omarock-radio's port (127.0.0.1:" + root.relayPort + ") is held by another account (uid " + relayListener.owner + "), so omarock doesn't use it"
+        : "omarock-radio, which plays the stations, isn't running: Fix… in the settings' omarock tab sets it up")
+    })
+  }
+  function lookAtRelay() { relayListener.verify(null) }
+  onRelayPortChanged: root.lookAtRelay()
+
+  // mpd playing a station, however it started (a media key, repeat-one
+  // connecting again, mpc): through the relay, its port is looked at again
+  // (another account's, mpd stops); straight from the station (an entry
+  // from before the relay), mpd stops and it's tuned again, through it.
+  readonly property bool mpdOnRelay: !!root.mpd && root.mpd.status.state === "play" && Radio.relayed(root.mpd.currentSong.file || "", root.relay)
+  readonly property bool mpdOnStation: !!root.mpd && root.mpd.status.state === "play" && Radio.isRadio(root.mpd.currentSong.file || "")
+  property var playedFrom: null
+  onMpdOnStationChanged: {
+    root.playedFrom = null
+    Qt.callLater(root.followPlay)
+  }
+  Connections {
+    target: root.mpd
+    function onStatusChanged() { if (root.mpdOnStation) Qt.callLater(root.followPlay) }
+  }
+  function followPlay() {
+    if (!root || typeof root.whenOurs !== "function" || !root.mpdOnStation) return
+    var file = root.mpd.currentSong.file || ""
+    if (String(root.mpd.currentSong.id) !== String(root.mpd.status.songId)) return
+    if (!Radio.relayed(file, root.relay)) {
+      root.mpd.send("stop")
+      var station = root.stations[Radio.uuidOf(file)] || { stationuuid: Radio.uuidOf(file), name: "the station",
+        url_resolved: file.slice(0, file.indexOf(Radio.MARKER)) }
+      root.tuneRequested(station)
+      return
+    }
+    // Once a play, and again whenever mpd connects again (its clock goes back).
+    var s = root.mpd.status
+    var last = root.playedFrom
+    var seen = { songId: String(s.songId), elapsed: Number(s.elapsed) || 0, at: Date.now() }
+    root.playedFrom = seen
+    if (last && last.songId === seen.songId && seen.elapsed + 1 >= last.elapsed + (seen.at - last.at) / 1000) return
+    root.whenOurs(function() {}, function(why) { if (relayListener.owner !== "") root.lastError = why })
+  }
+
+  // Stations queued, or kept as favorites, before the relay: each becomes the
+  // relay's address for the same stream, in its place (the one playing is
+  // tuned again when it next plays). One panel does it (Keeper.js).
+  function moveToRelay() {
+    if (!root.mpd || !root.mpd.ready || root.relayPort === 0) return
+    var moved = function(file) {
+      var direct = file.slice(0, file.indexOf(Radio.MARKER))
+      return Radio.streamOk(direct) ? Radio.relayUrl(direct, root.relay) + Radio.MARKER + Radio.uuidOf(file) : ""
+    }
+    // One at a time, so each goes in where the one it replaces was.
+    root.mpd.send('playlistsearch "(file contains \\"' + Radio.MARKER + '\\")"', function(lines) {
+      var queued = Mpd.parseSongs(lines || []).filter(function(song) {
+        return !Radio.relayed(song.file, root.relay) && moved(song.file) !== "" && String(song.id) !== String(root.mpd.status.songId)
+      })
+      var step = function() {
+        var song = queued.shift()
+        if (!song || !root || !root.mpd) return
+        root.mpd.send(Mpd.command("addid", [moved(song.file), String(song.pos)]), function(added, error) {
+          if (error !== "") return step()
+          root.mpd.send("deleteid " + song.id, function() { step() })
+        })
+      }
+      step()
+    })
+    root.mpd.playlistSongs(root.playlist, function(songs) {
+      var places = []
+      ;(songs || []).forEach(function(song, at) {
+        if (Radio.isRadio(song.file) && !Radio.relayed(song.file, root.relay) && moved(song.file) !== "") places.push({ at: at, file: moved(song.file) })
+      })
+      var step = function() {
+        var place = places.shift()
+        if (!place || !root || !root.mpd) return
+        root.mpd.send(Mpd.command("playlistadd", [root.playlist, place.file, String(place.at)]), function(added, error) {
+          if (error !== "") return step()
+          root.mpd.send(Mpd.command("playlistdelete", [root.playlist, String(place.at + 1)]), function() { step() })
+        })
+      }
+      step()
+    })
+  }
+
+
   readonly property string currentUuid: root.mpd ? Radio.uuidOf(root.mpd.currentSong.file || "") : ""
   readonly property var station: root.stations[root.currentUuid] || null
   readonly property string rawTitle: root.mpd && root.mpd.currentSong ? root.mpd.currentSong.title || "" : ""
@@ -491,7 +600,7 @@ Item {
         if (callback) callback(Radio.nameOf(station) + " " + Radio.unplayable(station), false)
         return
       }
-      root.mpd.send(Mpd.command("playlistadd", [root.playlist, Radio.streamUrl(station)]), function(lines, error) {
+      root.mpd.send(Mpd.command("playlistadd", [root.playlist, Radio.streamUrl(station, root.relay)]), function(lines, error) {
         if (callback) callback(error, true)
       })
     }
@@ -503,7 +612,13 @@ Item {
   }
 
   function playPause() {
-    if (root.mpd) root.mpd.send(root.mpd.status.state === "play" ? "stop" : "play")
+    if (!root.mpd) return
+    if (root.mpd.status.state === "play") return root.mpd.send("stop")
+    var file = root.mpd.currentSong.file || ""
+    // A station from before the relay is tuned again, through it.
+    if (Radio.isRadio(file) && !Radio.relayed(file, root.relay) && root.station) return root.tuneRequested(root.station)
+    if (Radio.relayed(file, root.relay)) root.whenOurs(function() { root.mpd.send("play") }, function(why) { root.lastError = why })
+    else root.mpd.send("play")
   }
   function next() { root.step(1) }
   function previous() { root.step(-1) }

@@ -1,0 +1,45 @@
+#!/bin/bash
+# install-radio: install omarock-radio, the relay mpd plays internet radio
+# through, from a commit (default HEAD) as copies, never from the working
+# tree, as install-sxm does. See radio/README.md.
+#
+#   tools/install-radio [COMMIT]          install, and reload systemd
+#   tools/install-radio --start [COMMIT]  ... then enable and (re)start it
+#
+# It puts the relay, and omarock-art whose checks it uses, in
+# ~/.local/share/omarock/radio/, and its unit in ~/.config/systemd/user/.
+# Python's own library only: nothing is downloaded.
+set -euo pipefail
+# What it writes is yours alone: folders 700, files 600.
+umask 077
+start=false
+[[ ${1:-} == --start ]] && { start=true; shift; }
+repo=$(cd "$(dirname "$0")/.." && pwd)
+commit=$(git -C "$repo" rev-parse --verify "${1:-HEAD}^{commit}")
+if ! git -C "$repo" diff --quiet "$commit" -- radio/omarock-radio.py radio/omarock-radio.service tools/omarock-art; then
+  echo "note: the relay in the working tree differs from ${commit:0:7}; installing the commit's version" >&2
+fi
+share=$HOME/.local/share/omarock
+dest=$share/radio
+units=$HOME/.config/systemd/user
+install -d "$units"
+install -d -m 700 "$share" "$dest"
+put() {  # PATH-IN-COMMIT FILE
+  local tmp
+  tmp=$(mktemp "$2.XXXXXX")
+  if git -C "$repo" show "$commit:$1" >"$tmp" && mv -T -- "$tmp" "$2"; then return 0; fi
+  rm -f -- "$tmp"
+  return 1
+}
+put radio/omarock-radio.py "$dest/omarock-radio.py"
+put tools/omarock-art "$dest/omarock-art"
+put radio/omarock-radio.service "$units/omarock-radio.service"
+chmod 600 "$units/omarock-radio.service"
+echo "$commit" > "$dest/INSTALLED"
+systemctl --user daemon-reload
+echo "omarock-radio installed from ${commit:0:7}"
+if $start; then
+  systemctl --user enable omarock-radio
+  systemctl --user restart omarock-radio
+  systemctl --user --no-pager --lines=0 status omarock-radio | grep -E "^●|Active:"
+fi

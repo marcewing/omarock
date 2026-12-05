@@ -440,7 +440,12 @@ stay until you remove them too.
   in `places.tsv` (from [GeoNames](https://www.geonames.org)). Radio Browser
   sees the searches made from it (your area's names and its coordinates), and
   which station you tune to (it counts plays, as its directory asks of
-  players); the station's own server sees you listening. `/` finds stations by name, call sign, frequency
+  players); the station's own server sees you listening. mpd plays each station
+  through omarock-radio, a small service on your machine that connects only to
+  servers on the public internet: anyone can edit a station's entry, and it
+  can't send mpd into your own network ([radio/README.md](radio/README.md)).
+  Each station's logo comes from wherever its entry says, and that server sees
+  your address whenever the station is listed. `/` finds stations by name, call sign, frequency
   or genre; Enter tunes; `A` keeps a favorite, the station under the cursor or
   else the one playing (in the mpd playlist "Radio", so `mpc load Radio` plays them); `n`/`p` step through the favorites. Stations that
   send their song show it. HLS-only stations are dimmed: mpd can't play them.

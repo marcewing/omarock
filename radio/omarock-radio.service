@@ -1,0 +1,18 @@
+# omarock-radio: internet radio stations for mpd, through a relay that
+# connects only to servers on the public internet (radio/README.md).
+# Installed by tools/install-radio from a commit, into ~/.local/share/omarock/radio/.
+[Unit]
+Description=omarock radio: stations for mpd, public servers only (127.0.0.1:8740)
+
+[Service]
+ExecStart=/usr/bin/python3 -I %h/.local/share/omarock/radio/omarock-radio.py
+Restart=on-failure
+RestartSec=2
+RestartSteps=5
+RestartMaxDelaySec=5min
+# It only relays streams for mpd. Keep it to itself.
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

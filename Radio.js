@@ -3,15 +3,55 @@
 // plays, in the shape the player card and the bar read from mpd. Pure
 // functions, so node can test them (tests/radio.test.js).
 //
-// A station queued by omarock is its stream URL with "#omarock-radio=<uuid>"
-// after it. The server never sees what follows "#", and mpd keeps it, so the
-// queue and the "Radio" playlist (the favorites) say which station it is.
+// A station queued by omarock is played through omarock-radio, the relay
+// on 127.0.0.1 (radio/): its address there, with "#omarock-radio=<uuid>"
+// after it. A station's own address comes from Radio Browser, anyone's to
+// edit, and mpd would connect wherever it named (a router, a NAS, something
+// on this machine); the relay connects only to public servers. The relay
+// never sees what follows "#", and mpd keeps it, so the queue and the
+// "Radio" playlist (the favorites) say which station it is.
 
 var MARKER = "#omarock-radio="
 var FAVORITE = "󰋑"
+var RELAY = "http://127.0.0.1:8740"
 
-function streamUrl(station) {
-  return station.url_resolved + MARKER + station.stationuuid
+function streamUrl(station, relay) {
+  return relayUrl(station.url_resolved, relay) + MARKER + station.stationuuid
+}
+
+// The relay's address for a station's stream: /s/ and the stream's address
+// in base64url (UTF-8), so nothing in it reads as a suffix or a query to mpd.
+function relayUrl(url, relay) {
+  return String(relay || RELAY).replace(/\/+$/, "") + "/s/" + base64url(String(url || ""))
+}
+
+// Whether mpd's file is a station played through this relay.
+function relayed(file, relay) {
+  return String(file || "").indexOf(String(relay || RELAY).replace(/\/+$/, "") + "/s/") === 0 && isRadio(file)
+}
+
+function base64url(text) {
+  var bytes = []
+  for (var i = 0; i < text.length; i++) {
+    var c = text.charCodeAt(i)
+    if (c >= 0xd800 && c < 0xdc00 && i + 1 < text.length) {
+      var d = text.charCodeAt(i + 1)
+      if (d >= 0xdc00 && d < 0xe000) { c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00); i++ }
+    }
+    if (c >= 0xd800 && c < 0xe000) c = 0xfffd
+    if (c < 0x80) bytes.push(c)
+    else if (c < 0x800) bytes.push(0xc0 | (c >> 6), 0x80 | (c & 63))
+    else if (c < 0x10000) bytes.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63))
+    else bytes.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63))
+  }
+  var abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_", out = ""
+  for (var j = 0; j < bytes.length; j += 3) {
+    var n = (bytes[j] << 16) | ((bytes[j + 1] || 0) << 8) | (bytes[j + 2] || 0)
+    out += abc[(n >> 18) & 63] + abc[(n >> 12) & 63]
+    if (j + 1 < bytes.length) out += abc[(n >> 6) & 63]
+    if (j + 2 < bytes.length) out += abc[n & 63]
+  }
+  return out
 }
 
 function uuidOf(file) {
@@ -354,7 +394,11 @@ function stepStation(favorites, currentUuid, delta) {
 if (typeof module !== "undefined") {
   module.exports = {
     MARKER: MARKER,
+    RELAY: RELAY,
     streamUrl: streamUrl,
+    relayUrl: relayUrl,
+    relayed: relayed,
+    base64url: base64url,
     uuidOf: uuidOf,
     isRadio: isRadio,
     playable: playable,

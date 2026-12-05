@@ -824,11 +824,14 @@ Panel {
         root.say("No station found. Press / and search for one.")
         return
       }
-      root.rememberLocal()
-      if (root.mpdOnApple) apple.pause()
-      client.setLive(true)
-      root.tuneStation(station)
-      root.clearSearch()
+      // Only with omarock-radio there to play it: else local music stays as it is.
+      radio.whenOurs(function() {
+        root.rememberLocal()
+        if (root.mpdOnApple) apple.pause()
+        client.setLive(true)
+        root.tuneStation(station)
+        root.clearSearch()
+      }, function(why) { root.say("Can't play " + station.name.trim() + ": " + why) })
     }
     var known = radio.stations[uuid || root.lastStation] || radio.favorites[0] || radio.local[0]
     if (known) {
@@ -847,8 +850,12 @@ Panel {
       root.say(station.name.trim() + " " + Radio.unplayable(station))
       return
     }
-    root.playLive(Radio.streamUrl(station), root.streamPrefixes(), station.name.trim())
-    radio.click(station.stationuuid)
+    // Through omarock-radio, which connects only to public servers, and only
+    // while this account holds its port.
+    radio.whenOurs(function() {
+      root.playLive(Radio.streamUrl(station, radio.relay), root.streamPrefixes(), station.name.trim())
+      radio.click(station.stationuuid)
+    }, function(why) { root.say("Can't play " + station.name.trim() + ": " + why) })
   }
 
   // follow: the cursor is on it in the list (not search results), so it
@@ -1074,11 +1081,13 @@ Panel {
       // Each bar's panel follows the retry; one of them plays (Keeper.js),
       // a SiriusXM stream only while omarock-sxm's port is this account's.
       if (Keeper.claim(root.keeperId, "reconnect")) {
+        var refused = function(why) {
+          root.say("Couldn't reconnect to " + retry.name + ": " + why)
+          root.stopStreamRetry()
+        }
         if (sxm.prefix !== "" && retry.file.indexOf(sxm.prefix) === 0)
-          sxm.whenOurs(function() { client.send("play") }, function(why) {
-            root.say("Couldn't reconnect to " + retry.name + ": " + why)
-            root.stopStreamRetry()
-          })
+          sxm.whenOurs(function() { client.send("play") }, refused)
+        else if (Radio.relayed(retry.file, radio.relay)) radio.whenOurs(function() { client.send("play") }, refused)
         else client.send("play")
       }
     }
@@ -4064,6 +4073,7 @@ Panel {
     appleConfigFile.reload()
     bridgeOriginFile.reload()
     apple.reloadToken()
+    radio.lookAtRelay()
     radio.rereadPlace()
   }
 
@@ -4170,8 +4180,24 @@ Panel {
     mpd: client
     covers: artCache
     active: root.radioMode
+    // omarock-radio's address (file only: the harness's relay).
+    relay: root.setting("radioRelay", "") || Radio.RELAY
     onCurrentUuidChanged: if (currentUuid !== "") root.lastStation = currentUuid
     onTuneRequested: function(station) { root.tuneStation(station) }
+    // Stations queued or kept from before the relay move to it, once, by
+    // one panel.
+    onRelayRunningChanged: root.moveStations()
+    Component.onCompleted: lookAtRelay()
+  }
+  Connections {
+    target: client
+    function onReadyChanged() { root.moveStations() }
+  }
+  property bool stationsMoved: false
+  function moveStations() {
+    if (root.stationsMoved || !radio.relayRunning || !client.ready || !Keeper.claim(root.keeperId, "radio-relay")) return
+    root.stationsMoved = true
+    radio.moveToRelay()
   }
 
   SxmClient {

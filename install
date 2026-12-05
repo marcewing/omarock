@@ -1,7 +1,8 @@
 #!/bin/bash
 # install: set omarock up. On its own it sets up local music and the radio:
 # mpd (which plays the music), the bar plugin and a key to open it
-# (Super+Ctrl+M), and the radio's local stations.
+# (Super+Ctrl+M), the radio's local stations, and omarock-radio, which mpd
+# plays the stations through (it connects only to public servers).
 # Spotify, SiriusXM and Apple Music each have a setup of their own, which
 # omarock's settings run in a terminal (their Set up buttons), or you can run
 # here. Each step checks what's there first, says what it will change, and asks
@@ -16,7 +17,8 @@
 #   ./install apple-music      Apple Music, from omarock's bridge on your Mac
 #   ./install sound            omarock's own sound output, optional: one volume,
 #                              and one output it never leaves
-#   ./install --remove PIECE   take one of those four off again, with its
+#   ./install radio            the radio's local stations and omarock-radio
+#   ./install --remove PIECE   take one of those off again, with its
 #                              accounts and keys
 #   ./install PIECE --yes NAME --no NAME --output NAME
 #                              questions answered ahead, as omarock's setup
@@ -537,12 +539,14 @@ installs() {  # DIR: its files that get installed
     spotify) echo omarock-spotify.py soloist_ws.py spotify_web.py spotify_mpris.py omarock-soloist-shim.c omarock-soloist.service omarock-spotify.service ;;
     sxm) echo omarock-sxm.py omarock-sxm.service requirements.txt ;;
     audio) echo omarock-bus.conf omarock-guard.py omarock-players.conf omarock-bus.service omarock-guard.service ;;
+    radio) echo omarock-radio.py omarock-radio.service tools/omarock-art ;;
   esac
 }
-up_to_date() {  # DIR (audio, spotify, sxm): the installed copy matches HEAD's files
+up_to_date() {  # DIR (audio, spotify, sxm, radio): the installed copy matches HEAD's files
   local c f paths=()
   c=$(installed_commit "$1") && [[ -n $c ]] || return 1
-  for f in $(installs "$1"); do paths+=("$1/$f"); done
+  # A file elsewhere in the clone (the radio's omarock-art) is named by its path.
+  for f in $(installs "$1"); do [[ $f == */* ]] && paths+=("$f") || paths+=("$1/$f"); done
   git -C "$repo" diff --quiet "$c" HEAD -- "${paths[@]}" 2>/dev/null
 }
 
@@ -1074,10 +1078,24 @@ step_radio() {
   area=$(setting radioArea "")
   [[ -z $area ]] && area=$(setting radioState "")
   [[ -z $area && -f $config/radio.json ]] && area=$(jq -r '.state // empty' "$config/radio.json" 2>/dev/null)
-  if [[ -n $area ]]; then ok "local stations for $area"; done_[radio]=1; return; fi
+  if [[ -n $area ]]; then ok "local stations for $area"; step_relay; return; fi
   explain "Radio comes from Radio Browser, a free directory of stations; mpd plays them. With your area, the list starts with your local stations, those nearest first."
   area=$(ask "Your area, a city or your state, region or country (Enter to skip):" "" "Portland, Maine") || exit 1
   [[ -n $area ]] && pending[radioArea]=$(json_string <<<"$area")
+  step_relay
+}
+# mpd plays stations through omarock-radio (radio/README.md): a station's
+# address comes from a directory anyone can edit, and mpd would go wherever
+# it says, your own network included.
+step_relay() {
+  if [[ -f $units/omarock-radio.service ]] && up_to_date radio && active omarock-radio; then
+    ok "omarock-radio, which plays the stations, runs"
+  else
+    [[ -f $units/omarock-radio.service ]] \
+      || explain "mpd plays the stations through omarock-radio, a small service here that connects only to servers on the public internet: a station's address in the directory can't send mpd into your own network or to this machine."
+    run "$repo/tools/install-radio" --start || { bad "omarock-radio didn't go in (above): the radio won't play until it does. Run ./install radio to try again."; return 1; }
+    ok "omarock-radio runs"
+  fi
   done_[radio]=1
 }
 
@@ -1742,18 +1760,19 @@ piece_name() {
     siriusxm | sxm) echo siriusxm ;;
     apple-music | apple | applemusic) echo apple-music ;;
     sound | bus | audio) echo sound ;;
+    radio) echo radio ;;
     *) return 1 ;;
   esac
 }
 piece_title() {
-  case $1 in spotify) echo Spotify ;; siriusxm) echo SiriusXM ;; apple-music) echo "Apple Music" ;; sound) echo "omarock's sound output" ;; esac
+  case $1 in spotify) echo Spotify ;; siriusxm) echo SiriusXM ;; apple-music) echo "Apple Music" ;; sound) echo "omarock's sound output" ;; radio) echo "Internet radio" ;; esac
 }
 # The settings switch that shows a source in the panel.
 piece_switch() {
-  case $1 in spotify) echo spotify ;; siriusxm) echo siriusXM ;; apple-music) echo appleMusic ;; esac
+  case $1 in spotify) echo spotify ;; siriusxm) echo siriusXM ;; apple-music) echo appleMusic ;; radio) echo radio ;; esac
 }
 no_piece() {
-  echo "install: no such piece: ${1:-(none)}. It's one of spotify, siriusxm, apple-music or sound." >&2
+  echo "install: no such piece: ${1:-(none)}. It's one of spotify, siriusxm, apple-music, sound or radio." >&2
   exit 2
 }
 
@@ -1795,6 +1814,7 @@ setup_piece() {
     siriusxm) step_sxm ;;
     apple-music) step_apple ;;
     sound) step_bus ;;
+    radio) step_radio ;;
   esac || { printf '\n%s isn'"'"'t set up yet. Run %s again to carry on.\n' "$single" "$again"; exit 1; }
   key=$(piece_switch "$piece")
   [[ -n $key ]] && pending[$key]=true
@@ -1827,6 +1847,7 @@ remove_piece() {
     siriusxm) un_sxm keys ;;
     apple-music) un_apple ;;
     sound) un_bus piece ;;
+    radio) un_radio piece ;;
   esac || { printf '\nNothing more was removed. Run %s again whenever you like.\n' "$again"; exit 1; }
 }
 
@@ -1921,6 +1942,27 @@ un_sxm() {
   run systemctl --user daemon-reload
   [[ -n $with ]] && set_setting siriusXM false
   ok "SiriusXM is gone from this machine"
+  return 0
+}
+
+# omarock-radio, the relay mpd plays stations through. The favorites (mpd's
+# playlist "Radio") stay; without it the radio doesn't play.
+un_radio() {
+  local paths
+  mapfile -t paths < <(present "$units/omarock-radio.service" "$share/radio")
+  if ((${#paths[@]} == 0)); then
+    [[ -n ${1:-} ]] && { ok "omarock-radio isn't installed here"; set_setting radio false; }
+    return 0
+  fi
+  step "Internet radio"
+  explain "This stops omarock-radio, which mpd plays the stations through, and deletes it$([[ -n ${1:-} ]] && echo ". The radio is switched off; ./install radio brings it back"):"
+  listing "${paths[@]}"
+  confirm "Remove omarock-radio?" || { [[ -z ${1:-} ]]; return; }
+  stop_units omarock-radio
+  run rm -rf "${paths[@]}"
+  run systemctl --user daemon-reload
+  [[ -n ${1:-} ]] && set_setting radio false
+  ok "omarock-radio is gone from this machine"
   return 0
 }
 
@@ -2295,6 +2337,7 @@ uninstall() {
   un_plugin
   un_spotify
   un_sxm
+  un_radio
   un_patches
   un_bus
   un_streams

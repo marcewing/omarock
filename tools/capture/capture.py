@@ -30,6 +30,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -293,6 +294,7 @@ def scenarios(host, output, socket_path, command_log, failures):
     card_keys_scenario(host, output, socket_path, failures)
     lookup_scenario(host, output, socket_path, failures)
     radio_titles_scenario(host, output, socket_path, failures)
+    radio_relay_scenario(host, socket_path, failures)
     spotify_scenario(host, output, socket_path, failures)
     spotify_volume_scenario(host, socket_path, failures)
     spotify_previews_scenario(host, failures)
@@ -1599,7 +1601,7 @@ def radio_scenario(host, output, socket_path, failures):
     host.settle(.5)
     s = host.state()
     streams = [f for f in mpd_files(socket_path) if "#omarock-radio=" in f]
-    check(streams == ["http://radio.example/st-kexp#omarock-radio=st-kexp"] and len(mpd_files(socket_path)) == len(local_files) + 1,
+    check(streams == [station_file("http://radio.example/st-kexp", "st-kexp")] and len(mpd_files(socket_path)) == len(local_files) + 1,
           "m round to the radio tunes the most listened local station", failures)
     check(s["stateText"] == "Radio · Playing" and s["rows"][:2] == ["station:KEXP 90.3 FM", "station:KUOW 94.9"]
           and s["sections"][0] == "LOCAL · WASHINGTON", "the list: local stations: " + ", ".join(s["rows"]), failures)
@@ -1623,7 +1625,7 @@ def radio_scenario(host, output, socket_path, failures):
     host.settle(.3)
     check(host.state()["rows"] == ["station:WXPN 88.5"], "search finds the station by call sign", failures)
     host.call("press", "Return")
-    wait_for(lambda: "http://radio.example/st-wxpn#omarock-radio=st-wxpn" in mpd_files(socket_path), "tuned")
+    wait_for(lambda: station_file("http://radio.example/st-wxpn", "st-wxpn") in mpd_files(socket_path), "tuned")
     host.settle(.5)
     check(len([f for f in mpd_files(socket_path) if "#omarock-radio=" in f]) == 1, "one station in mpd's queue", failures)
 
@@ -1634,7 +1636,7 @@ def radio_scenario(host, output, socket_path, failures):
     host.call("press", "Down")
     wait_for(lambda: host.state()["cursor"] == 0, "cursor on it")
     host.call("press", "A")
-    wait_for(lambda: stored(socket_path, "Radio") == ["http://radio.example/st-wxpn#omarock-radio=st-wxpn"], "favorite")
+    wait_for(lambda: stored(socket_path, "Radio") == [station_file("http://radio.example/st-wxpn", "st-wxpn")], "favorite")
     wait_for(lambda: host.state()["sections"][:1] == ["FAVORITES"], "favorites first")
     check(host.state()["rows"][0] == "station:WXPN 88.5", "A keeps it in the mpd playlist Radio, first in the list", failures)
 
@@ -1654,7 +1656,9 @@ def radio_scenario(host, output, socket_path, failures):
     to_source(host, "local")
     host.settle(.5)
     check(mpd_files(socket_path) == local_files and int(mpd_state(socket_path)["song"]) == local_song,
-          "back to local: the station is out of the queue and the song resumes", failures)
+          "back to local: the station is out of the queue and the song resumes"
+          + ("" if mpd_files(socket_path) == local_files else ": " + repr(sorted(set(mpd_files(socket_path)) ^ set(local_files))))
+          + f" (song {mpd_state(socket_path).get('song')}, was {local_song})", failures)
     host.call("close")
 
 
@@ -1672,7 +1676,7 @@ def radio_tuning_scenario(host, socket_path, failures):
     local_files = mpd_files(socket_path)
     local_song = int(mpd_state(socket_path)["song"])
     mpd_client(socket_path, "fake_stream_delay 1.5")
-    marked = lambda uuid: f"http://radio.example/{uuid}#omarock-radio={uuid}"
+    marked = lambda uuid: station_file(f"http://radio.example/{uuid}", uuid)
     stations = lambda: [f for f in mpd_files(socket_path) if "#omarock-radio=" in f]
     current = lambda: dict(l.split(": ", 1) for l in mpd_query(socket_path, "currentsong")).get("file", "")
     to_source(host, "radio")
@@ -4294,6 +4298,114 @@ def listeners_scenario(host, socket_path, failures):
     check(probe("/v1/library/playlists")["ok"], "and once it's gone, the next one is", failures)
     host.call("close")
 
+    # omarock-radio's port held by another account: mpd playing a station
+    # through it (mpc, a media key) stops, and tuning one is refused.
+    squatter = Squatter(ids, "::ffff:0.0.0.0")
+    saved = path.read_bytes() if path.exists() else None
+    try:
+        relay = f"http://127.0.0.1:{squatter.port}"
+        path.write_text(json.dumps(dict(json.loads(saved or b"{}"), radioRelay=relay)))
+        host.call("open")
+        wait_for(lambda: host.state()["radioClient"]["relay"] == relay, "the radio's relay on the held port")
+        url = relay + "/s/" + "aHR0cDovL3JhZGlvLmV4YW1wbGUvc3Qta2V4cA#omarock-radio=st-kexp"
+        song = next(line[4:] for line in mpd_query(socket_path, f'addid "{url}"') if line.startswith("Id: "))
+        mpd_client(socket_path, f"playid {song}")
+        stopped = waited(lambda: mpd_state(socket_path)["state"] == "stop", "mpd stopped", timeout=8)
+        check(stopped and host.state()["radioClient"]["lastError"].endswith(held),
+              "a station from a relay port another account holds: mpd stopped, and why: "
+              + repr(host.state()["radioClient"]["lastError"]), failures)
+        mpd_client(socket_path, f"deleteid {song}")
+        before = mpd_files(socket_path)
+        host.call("setSource", "radio")
+        wait_for(lambda: "held by another account" in host.state()["notice"], "tuning refused")
+        check(mpd_files(socket_path) == before and squatter.connections == 0,
+              "tuning a station is refused while another account holds the relay's port: " + host.state()["notice"], failures)
+    finally:
+        squatter.close()
+        if saved is None: path.unlink(missing_ok=True)
+        else: path.write_bytes(saved)
+    host.call("close")
+
+
+def radio_relay_scenario(host, socket_path, failures):
+    """mpd plays internet radio through omarock-radio, the relay that
+    connects only to public servers (M2, 12-05: a station's address in Radio
+    Browser can name any server, and mpd went wherever it said). A station
+    tuned goes through it; with it not running, nothing is tuned and the
+    panel says why; stations queued or kept as favorites from before it move
+    to it, in their places; mpd playing one of those is stopped and tuned
+    again through it."""
+    path = BRIDGE["config"].parent / "settings.json"
+    saved = path.read_bytes() if path.exists() else None
+    # Local music as it was, for the scenarios after.
+    before_state = mpd_state(socket_path)
+    host.call("open")
+    wait_for(lambda: host.state()["opened"], "open")
+    try:
+        # Not running.
+        path.write_text(json.dumps(dict(json.loads(saved or b"{}"), radioRelay="http://127.0.0.1:9")))
+        host.call("close")
+        host.call("open")
+        wait_for(lambda: host.state()["radioClient"]["relay"] == "http://127.0.0.1:9", "a relay that isn't there")
+        to_source(host, "local")
+        before = mpd_files(socket_path)
+        modes = lambda: {k: v for k, v in (l.split(": ", 1) for l in mpd_query(socket_path, "status")) if k in ("repeat", "single")}
+        modes_before = modes()
+        host.call("setSource", "radio")
+        wait_for(lambda: "isn't running" in host.state()["notice"], "refused")
+        host.settle(.5)
+        check(mpd_files(socket_path) == before and "omarock-radio" in host.state()["notice"] and modes() == modes_before,
+              "with omarock-radio not running, no station is tuned, local music stays as it was, and the panel says why: "
+              + host.state()["notice"], failures)
+    finally:
+        if saved is None: path.unlink(missing_ok=True)
+        else: path.write_bytes(saved)
+    host.call("close")
+    host.call("open")
+    wait_for(lambda: host.state()["radioClient"]["relay"] == BRIDGE["relay"] and host.state()["radioClient"]["relayRunning"],
+             "the harness's relay again")
+    to_source(host, "radio")
+    wait_for(lambda: host.state()["radioMode"], "radio")
+    file = dict(l.split(": ", 1) for l in mpd_query(socket_path, "currentsong")).get("file", "")
+    check(file.startswith(BRIDGE["relay"] + "/s/") and "#omarock-radio=" in file, "a station tuned plays through the relay: " + file, failures)
+    to_source(host, "local")
+    host.call("close")
+
+    # From before the relay: a station queued, and one kept as a favorite,
+    # with the station's own address. A new panel moves them, in their places.
+    direct = "http://radio.example/st-kuow#omarock-radio=st-kuow"
+    favorite = "http://radio.example/st-wxpn#omarock-radio=st-wxpn"
+    mpd_client(socket_path, f'addid "{direct}" 0')
+    kept = stored(socket_path, "Radio")
+    mpd_client(socket_path, f'playlistadd "Radio" "{favorite}" 0')
+    host.call("reload")
+    wait_for(lambda: host.call("state", quiet=True) != "", "the widget again")
+    wait_for(lambda: mpd_files(socket_path)[0] == station_file("http://radio.example/st-kuow", "st-kuow")
+             and direct not in mpd_files(socket_path), "the queued station moved")
+    wait_for(lambda: stored(socket_path, "Radio")[:1] == [station_file("http://radio.example/st-wxpn", "st-wxpn")], "the favorite moved")
+    check(stored(socket_path, "Radio")[1:] == kept and favorite not in stored(socket_path, "Radio"),
+          "stations from before the relay move to it, in their places, in the queue and the favorites", failures)
+    mpd_client(socket_path, "delete 0")
+    mpd_client(socket_path, 'playlistdelete "Radio" 0')
+
+    # mpd playing one from before (mpc load Radio, say): stopped, and tuned
+    # again through the relay.
+    # (KEXP, the station the radio scenario expects to come back to.)
+    direct = "http://radio.example/st-kexp#omarock-radio=st-kexp"
+    song = next(line[4:] for line in mpd_query(socket_path, f'addid "{direct}"') if line.startswith("Id: "))
+    mpd_client(socket_path, f"playid {song}")
+    relayed = station_file("http://radio.example/st-kexp", "st-kexp")
+    wait_for(lambda: dict(l.split(": ", 1) for l in mpd_query(socket_path, "currentsong")).get("file") == relayed
+             and mpd_state(socket_path)["state"] == "play", "tuned again through the relay")
+    wait_for(lambda: direct not in mpd_files(socket_path), "the old entry gone", timeout=5)
+    check(True, "mpd playing a station from before the relay: tuned again through it, the old entry gone", failures)
+    host.call("open")
+    to_source(host, "local")
+    host.call("close")
+    if before_state.get("state") == "play" and before_state.get("songid"):
+        mpd_client(socket_path, f"playid {before_state['songid']}")
+        wait_for(lambda: mpd_state(socket_path)["state"] == "play", "local music again")
+
 
 def settings_file_scenario(host, failures):
     """omarock's settings file as people keep it. A link (a dotfiles
@@ -4459,6 +4571,13 @@ def argv_logger(work, names):
                                    f'exec {shlex.quote(real)} "$@"\n')
         (folder / name).chmod(0o755)
     return folder, log
+
+
+def station_file(url, uuid):
+    """A station as the panel queues it: through omarock-radio, the relay, its
+    address in base64url, the marker after."""
+    import base64
+    return f"{BRIDGE['relay']}/s/{base64.urlsafe_b64encode(url.encode()).decode().rstrip('=')}#omarock-radio={uuid}"
 
 
 def shipped_bridge():
@@ -5145,7 +5264,7 @@ def remote_art_scenario(host, output, socket_path, failures):
     # once it has a file, the station's logo when it's refused.
     host.call("scrollList", 0)
     host.call("press", "Return")
-    wait_for(lambda: "http://radio.example/st-art-good.jpg#omarock-radio=st-art-good.jpg" in mpd_files(socket_path), "tuned")
+    wait_for(lambda: station_file("http://radio.example/st-art-good.jpg", "st-art-good.jpg") in mpd_files(socket_path), "tuned")
     wait_for(lambda: host.state()["bar"]["coverFile"] != "", "the bar's cover")
     host.settle(1)
     s = host.state()
@@ -8067,6 +8186,16 @@ def main():
                                   str(BRIDGE["radio_log"])], stdout=subprocess.PIPE, text=True)
         assert radio.stdout.readline().strip() == "fake radio ready"
         env["OMAROCK_RADIO"] = BRIDGE["radio"] = f"http://127.0.0.1:{int((work / 'radio.port').read_text())}"
+        # omarock-radio, the relay mpd plays stations through: the real one, on
+        # a scratch port (the fake mpd never connects to it).
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            relay_port = s.getsockname()[1]
+        relay = subprocess.Popen([sys.executable, "-I", str(ROOT / "radio/omarock-radio.py")],
+                                 env=dict(PATH=os.environ.get("PATH", "/usr/bin:/bin"), OMAROCK_RADIO_PORT=str(relay_port)),
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        env["OMAROCK_RADIO_RELAY"] = BRIDGE["relay"] = f"http://127.0.0.1:{relay_port}"
+        wait_for(lambda: socket.socket().connect_ex(("127.0.0.1", relay_port)) == 0, "omarock-radio listening", timeout=10)
         # And a fake Wikipedia, for Time Machine's charts.
         BRIDGE["charts_log"] = work / "chart-requests.log"
         BRIDGE["charts_log"].touch()
@@ -8150,6 +8279,7 @@ def main():
                             elif name == "card-keys": card_keys_scenario(host, output, socket_path, failures)
                             elif name == "lookup": lookup_scenario(host, output, socket_path, failures)
                             elif name == "radio-titles": radio_titles_scenario(host, output, socket_path, failures)
+                            elif name == "radio-relay": radio_relay_scenario(host, socket_path, failures)
                             elif name == "library": library_scenario(host, output, socket_path, failures)
                             elif name == "keep-state": keep_state_scenario(host, output, failures)
                             elif name == "hints": hints_scenario(host, output, failures)
@@ -8212,6 +8342,8 @@ def main():
             sxm.wait(timeout=10)
             radio.terminate()
             radio.wait(timeout=10)
+            relay.terminate()
+            relay.wait(timeout=10)
             charts.terminate()
             charts.wait(timeout=10)
             for p in reversed(pipewire):
