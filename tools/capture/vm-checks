@@ -2,7 +2,7 @@
 # vm-checks: what only a throwaway machine (a test VM) can check, before a
 # release:
 #   - another account on the machine can't use omarock's services:
-#     omarock-spotify, omarock-sxm and Soloist's control port and discovery
+#     omarock-spotify, omarock-sxm, omarock-radio and Soloist's control port and discovery
 #     port turn its connections away, and take this account's (and the
 #     discovery port another machine's);
 #   - a new Soloist build is taken, or turned down, as it should be: one put in
@@ -113,6 +113,13 @@ mine=$(code http://127.0.0.1:8720/v1/health) theirs=$(as_other curl -s -o /dev/n
 check "omarock-sxm answers this account ($mine) and refuses another's ($theirs)" [ "$mine" != 403 -a "$mine" != 000 -a "$theirs" = 403 ]
 theirs=$(as_other curl -s -o /dev/null -w '%{http_code}' -m 5 http://127.0.0.1:8720/stream/x)
 check "and its streams too ($theirs)" [ "$theirs" = 403 ]
+check "./install put omarock-radio in, with the radio" systemctl --user is-active --quiet omarock-radio
+mine=$(curl -s -o /dev/null -w '%{http_code}' -m 5 http://127.0.0.1:8740/health) theirs=$(as_other curl -s -o /dev/null -w '%{http_code}' -m 5 http://127.0.0.1:8740/health)
+check "omarock-radio answers this account ($mine) and refuses another's ($theirs)" [ "$mine" = 200 -a "$theirs" = 403 ]
+# A station on this machine (the guest's own port 22): refused before any connection.
+station=$(printf '%s' "http://127.0.0.1:22/" | base64 -w0 | tr '+/' '-_' | tr -d '=')
+mine=$(curl -s -o /dev/null -w '%{http_code}' -m 10 "http://127.0.0.1:8740/s/$station")
+check "omarock-radio refuses a station on this machine ($mine)" [ "$mine" = 403 ]
 
 echo "== another account holding the ports omarock connects to"
 squat() { as_other python3 -I -c 'import socket, sys, time; s = socket.create_server(("127.0.0.1", int(sys.argv[1]))); time.sleep(float(sys.argv[2]))' "$@"; }
