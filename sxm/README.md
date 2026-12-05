@@ -44,8 +44,10 @@ asking for the login itself. By hand:
    ```
    It makes a venv in `~/.local/share/omarock/sxm-venv` with aiosxm and what it
    needs, at the versions `sxm/requirements.txt` pins, each checked against its
-   hash (`tools/pin-sxm` writes that file). It puts the
-   service in `~/.local/share/omarock/sxm/`, and starts it. It also creates
+   hash (`tools/pin-sxm` writes that file), as wheels only, with your own pip
+   settings left out: nothing is built, so no build tool is fetched
+   unchecked. It puts the service in `~/.local/share/omarock/sxm/`, and starts
+   it. It also creates
    `~/.config/omarock/siriusxm.json`, readable only by you.
 2. Put your SiriusXM login in that file:
    ```json

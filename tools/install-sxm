@@ -7,10 +7,10 @@
 #   tools/install-sxm --start [COMMIT]  ... then enable and (re)start it
 #
 # It makes a Python venv in ~/.local/share/omarock/sxm-venv (once), with the
-# packages sxm/requirements.txt pins (aiosxm and what it needs, hash-checked),
-# puts the service in ~/.local/share/omarock/sxm/ and its unit in
-# ~/.config/systemd/user/, and creates ~/.config/omarock/siriusxm.json (mode
-# 600) for the account if it isn't there. It never prints the account.
+# packages sxm/requirements.txt pins (aiosxm and what it needs, as wheels,
+# hash-checked), puts the service in ~/.local/share/omarock/sxm/ and its unit
+# in ~/.config/systemd/user/, and creates ~/.config/omarock/siriusxm.json
+# (mode 600) for the account if it isn't there. It never prints the account.
 set -euo pipefail
 # What it writes is yours alone: folders 700, files 600.
 umask 077
@@ -30,9 +30,12 @@ if [[ ! -x $venv/bin/python ]]; then
   echo "making the venv in $venv"
   python3 -m venv "$venv"
 fi
-# The commit's pinned packages, each checked against its hash (tools/pin-sxm).
-"$venv/bin/pip" install --quiet --disable-pip-version-check --require-hashes \
-  -r <(git -C "$repo" show "$commit:sxm/requirements.txt")
+# The commit's pinned packages, each checked against its hash (tools/pin-sxm),
+# as wheels only: nothing is built, so no build tool is fetched unchecked.
+# Your own pip settings (pip.conf, PIP_*: a no-binary, another index) and
+# Python's (PYTHON*, -I) are left out.
+PIP_CONFIG_FILE=/dev/null "$venv/bin/python" -I -m pip --isolated install --quiet --disable-pip-version-check \
+  --only-binary :all: --require-hashes -r <(git -C "$repo" show "$commit:sxm/requirements.txt")
 install -d "$units"
 install -d -m 700 "$share" "$dest" "$(dirname "$config")"
 git -C "$repo" show "$commit:sxm/omarock-sxm.py" > "$dest/omarock-sxm.py.new" && mv "$dest/omarock-sxm.py.new" "$dest/omarock-sxm.py"
@@ -46,8 +49,10 @@ fi
 chmod 600 "$config"
 systemctl --user daemon-reload
 # pip gives what it installs modes of its own (755, 711): yours alone too, in
-# one walk that never follows a link (chmod -R follows one named to it).
-find "$venv" "$dest" -xdev ! -type l -perm /077 -exec chmod go= {} +
+# one walk that never follows a link (chmod -R follows one named to it), and
+# changes only your folders and files with no other name: a hard link's file
+# is also one somewhere else, whose mode is yours to keep.
+find "$venv" "$dest" -xdev \( -type d -o -type f -links 1 \) -uid "$(id -u)" -perm /077 -exec chmod -h go= -- {} +
 echo "omarock-sxm installed from ${commit:0:7}"
 if $start; then
   systemctl --user enable omarock-sxm
