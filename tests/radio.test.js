@@ -15,6 +15,16 @@ test("a queued station carries its uuid after #, which the relay never sees", ()
   assert.equal(Radio.isRadio("iTunes Music/x.mp3"), false)
 })
 
+test("a station's logo is an http or https address, never a file here", () => {
+  for (const favicon of ["file:///tmp/x.png", "file://localhost/home/you/x.png", "/tmp/x.png", "data:image/png;base64,AAAA", "", undefined]) {
+    const station = Object.assign({}, wjrr, { favicon })
+    assert.equal(Radio.logoOf(station), "", String(favicon))
+    assert.equal(Radio.listRows([], [station], "", "")[0].artwork, undefined, String(favicon))
+  }
+  assert.equal(Radio.logoOf(wjrr), "https://i.iheart.com/x.png")
+  assert.deepEqual(Radio.listRows([], [wjrr], "", "")[0].artwork, { url: "https://i.iheart.com/x.png" })
+})
+
 test("listRows: favorites, then local stations not already favorites", () => {
   const rows = Radio.listRows([kexp], [wjrr, kexp, hlsOnly], "u2", "Florida")
   assert.deepEqual(rows.map(r => [r.section, r.title, r.favorite, r.playing, r.missing === true]), [

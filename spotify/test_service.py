@@ -101,6 +101,7 @@ def main():
     limited()
     paced()
     bounded()
+    artwork()
     print("all passed" if not failures else "FAILED: " + ", ".join(failures))
     sys.exit(1 if failures else 0)
 
@@ -871,6 +872,16 @@ def bounded():
         for s in (api, other):
             s.shutdown()
             s.server_close()
+
+
+def artwork():
+    """Artwork goes to the panel as an address the shell would show: only
+    Spotify's https ones, never a file on this machine."""
+    images = [{"url": "file:///home/you/secret.png", "width": 9000}, {"url": "data:image/png;base64,AAAA", "width": 8000},
+              {"url": "http://i.scdn.co/image/a", "width": 700}, {"url": "https://i.scdn.co/image/b", "width": 640}]
+    check("artwork: the largest https image, never a file:// or data: one",
+          service.artwork(images) == {"url": "https://i.scdn.co/image/b", "width": 640}, repr(service.artwork(images)))
+    check("artwork: none when none is https", service.artwork(images[:3]) is None, repr(service.artwork(images[:3])))
 
 if __name__ == "__main__":
     main()

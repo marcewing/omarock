@@ -12,8 +12,15 @@ function song(id, title, extra) {
 
 test("artUrl fills Apple's template at twice the size, within the original", () => {
   assert.equal(Apple.artUrl(art, 36), "https://is1-ssl.mzstatic.com/image/thumb/x/72x72bb.jpg")
-  assert.equal(Apple.artUrl({ url: "a/{w}x{h}{c}.{f}", width: 100 }, 360), "a/100x100bb.jpg")
+  assert.equal(Apple.artUrl({ url: "http://a/{w}x{h}{c}.{f}", width: 100 }, 360), "http://a/100x100bb.jpg")
   assert.equal(Apple.artUrl(null, 36), "")
+})
+
+test("artUrl gives only an http or https address: never a file here, from a bridge or a service", () => {
+  for (const url of ["file:///home/you/Pictures/x.png", "FILE:///dev/ptmx", "file://localhost/tmp/x.png", "/tmp/x.png",
+    "data:image/png;base64,AAAA", "ftp://a/x.png", "a/{w}x{h}.jpg"])
+    assert.equal(Apple.artUrl({ url, width: 100 }, 36), "", url)
+  assert.equal(Apple.artUrl({ url: "HTTPS://a/x.jpg" }, 36), "HTTPS://a/x.jpg")
 })
 
 test("searchRows lists the library first, then Apple Music, once each", () => {

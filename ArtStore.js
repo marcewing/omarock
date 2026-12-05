@@ -8,6 +8,18 @@
 var answers = {}
 // url -> the ArtCache fetching it.
 var pending = {}
+// The file:// URLs omarock made itself, the only ones an Image is given:
+// mpd's covers (MpdClient.cover) and tools/omarock-art's files. Any other
+// (a station's logo, a service's artwork) is a path someone else chose.
+var own = Object.create(null)
+
+function ownFile(url) {
+  own[url] = true
+}
+
+function isOwn(url) {
+  return own[url] === true
+}
 
 var clients = []
 

@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell.Io
 import Quickshell.Services.Pipewire
 import "Mpd.js" as Mpd
+import "ArtStore.js" as Store
 
 // omarock's link to mpd over its unix socket. Like most mpd clients it keeps
 // two connections: one parked in `idle`, which mpd answers when something
@@ -394,6 +395,8 @@ Item {
     root.send(Mpd.command("listfiles", [dir]), function(lines, error) {
       var name = error === "" ? Mpd.pickCover(Mpd.parseValues(lines, "file")) : null
       var url = name ? Mpd.fileUrl(root.musicDirectory + "/" + (dir === "" ? "" : dir + "/") + name) : ""
+      // An Image is given no file:// URL omarock didn't make (ArtStore.own).
+      if (url !== "") Store.ownFile(url)
       root.coverCache[dir] = url
       root.coverResolved(dir, url)
     })

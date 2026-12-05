@@ -43,9 +43,11 @@ STATIONS = [
     ("st-cbc", "CBC Radio One Vancouver", "British Columbia", "area-test", "AAC", 96, 0, 600, "c02020"),
 ]
 # For the covers (tools/omarock-art): a station for each of fake_art's logos,
-# found by searching "artcheck", in this order.
+# found by searching "artcheck", in this order; and one whose logo is a file
+# on this machine (OUTSIDE), which no Image may be given.
 ART = ["good.jpg", "good.png", "ztxt.png", "favicon.ico", "logo.gif", "endless.png", "big.png", "big-chunked.png",
-       "logo.svg", "not-an-image.png", "huge.png", "pdf.png", "loop", "to-file", "trickle.png"]
+       "logo.svg", "not-an-image.png", "huge.png", "pdf.png", "loop", "to-file", "trickle.png", "outside.png"]
+OUTSIDE = None
 STATIONS += [(f"st-art-{n}", f"Artcheck {n}", "Nowhere", "test", "MP3", 128, 0, 50 - i, "808080")
              for i, n in enumerate(ART)]
 # Where some are, beyond the US and its region field.
@@ -64,6 +66,7 @@ def km(a, b, c, d):
 def station(row):
     uuid, name, state, tags, codec, bitrate, hls, clicks, color = row
     favicon = f"http://127.0.0.1:{PORT}/" + (f"art/{uuid[7:]}" if uuid.startswith("st-art-") else f"logo/{color}.png")
+    if uuid == "st-art-outside.png": favicon = "file://" + str(OUTSIDE)
     return dict({"stationuuid": uuid, "name": name, "url": f"http://radio.example/{uuid}",
                  "url_resolved": f"http://radio.example/{uuid}" + ("/hls.m3u8" if hls else ""),
                  "homepage": "", "favicon": favicon, "tags": tags,
@@ -128,8 +131,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    global PORT
+    global PORT, OUTSIDE
     port_file, log = Path(sys.argv[1]), Path(sys.argv[2])
+    OUTSIDE = port_file.parent / "outside.png"
+    png(OUTSIDE, (40, 200, 40), (10, 60, 10), 64)
     server = ArtServer(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
     PORT = server.server_address[1]

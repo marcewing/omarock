@@ -3771,7 +3771,7 @@ Panel {
       if (!station) { root.say("Radio Browser hasn't sent this station's details"); return }
       var playing = request.uuid === radio.currentUuid
       show(Info.station(station, { favorite: radio.isFavorite(request.uuid), now: playing ? radio.song : null }),
-        { logo: station.favicon || "" }, false)
+        { logo: Radio.logoOf(station) }, false)
     } else if (request.type === "channel") {
       var channel = sxm.channels.filter(function(c) { return c.id === request.id })[0]
       if (!channel) { root.say("omarock-sxm hasn't sent this channel's details"); return }

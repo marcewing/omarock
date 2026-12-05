@@ -79,9 +79,10 @@ def fold(text):
 
 
 def artwork(images):
-    """The largest image, as the bridge's artwork (a plain URL: no {w} {h})."""
+    """The largest image, as the bridge's artwork (a plain URL: no {w} {h}).
+    Spotify's are https addresses; anything else (a file here) is left out."""
     images = [i for i in (images or [])[:LIST_MOST] if isinstance(i, dict) and isinstance(i.get("url"), str)
-              and len(i["url"]) <= URL_MOST]
+              and len(i["url"]) <= URL_MOST and i["url"].startswith("https://")]
     if not images:
         return None
     best = max(images, key=lambda i: i.get("width") if isinstance(i.get("width"), int) else 0)

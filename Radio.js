@@ -89,6 +89,12 @@ function nameOf(station) {
   return String(station.name || "").trim() || "Untitled station"
 }
 
+// A station's logo: an http or https address, never a file on this machine.
+function logoOf(station) {
+  var url = String(station && station.favicon || "")
+  return /^https?:\/\//i.test(url) ? url : ""
+}
+
 function describe(station) {
   var tags = String(station.tags || "").split(",").map(function(t) { return t.trim() }).filter(function(t) { return t })
   var place = station.state || station.country || ""
@@ -101,7 +107,7 @@ function stationRow(station, section, playingUuid, favoriteUuids) {
   var ok = playable(station)
   return { kind: "station", section: section || "", lead: "󰐹", title: nameOf(station), name: nameOf(station),
     subtitle: ok ? describe(station) : station.hls === 1 ? "Can't play: HLS only" : "Can't play: not an http or https stream", detail: favorite ? FAVORITE : "",
-    stationUuid: station.stationuuid, favorite: favorite, artwork: station.favicon ? { url: station.favicon } : undefined,
+    stationUuid: station.stationuuid, favorite: favorite, artwork: logoOf(station) ? { url: logoOf(station) } : undefined,
     noQueue: true, missing: !ok, playing: station.stationuuid === playingUuid }
 }
 
@@ -407,6 +413,7 @@ if (typeof module !== "undefined") {
     serverOk: serverOk,
     describe: describe,
     listRows: listRows,
+    logoOf: logoOf,
     localPlace: localPlace,
     localQueries: localQueries,
     localTier: localTier,

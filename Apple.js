@@ -86,9 +86,10 @@ function isStream(file, url) {
 }
 
 // Apple's artwork URLs are templates; px is the size on screen, so ask for
-// twice that, for sharp covers on HiDPI screens.
+// twice that, for sharp covers on HiDPI screens. Only an http or https
+// address: a service's, never a file on this machine.
 function artUrl(artwork, px) {
-  if (!artwork || !artwork.url) return ""
+  if (!artwork || !/^https?:\/\//i.test(String(artwork.url || ""))) return ""
   var size = Math.max(16, Math.round(px * 2))
   var maxSize = artwork.width > 0 ? Math.min(size, artwork.width) : size
   return artwork.url.split("{w}").join(maxSize).split("{h}").join(maxSize)

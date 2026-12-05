@@ -285,10 +285,15 @@ mpd with mpd's `null` output, or a private PipeWire.
   WebP among its image formats), on the thread the bar and every plugin
   share; and a station's logo (Radio Browser's `favicon`) or a stream's ICY
   artwork is anyone's to choose. So no Image in omarock is given a remote
-  address. `CoverArt` and the bar's cover show `ArtCache.local(url)`: mpd's
-  own covers (`file://`) as they are, anything else only as a file
-  `tools/omarock-art` made of it, and nothing (the note) until then or when
-  it's refused. Asking is what fetches: a batch of addresses to each of three
+  address, nor a file omarock didn't make: a logo or a service's artwork can
+  name a `file://` path as easily (a picture of yours, a FIFO another account
+  made). `CoverArt` and the bar's cover show `ArtCache.local(url)`: mpd's own
+  covers (`MpdClient.cover`) and the helper's files as they are (the
+  `file://` URLs `ArtStore.own` lists as they're made), any other address
+  only as a file `tools/omarock-art` made of it, and nothing (the note) until
+  then, when it's refused, or for any other `file://` one. The art's sources
+  pass on only http and https addresses (`Apple.artUrl`, `Radio.logoOf`,
+  omarock-spotify's `artwork()`). Asking is what fetches: a batch of addresses to each of three
   helpers at once, on stdin, the newest first (the rows in view). For each,
   the helper takes http or https only, at most 3 redirects (each checked, none
   from https to http), 10 s and 2 MiB in all, refused as it reads. And only a
@@ -430,10 +435,12 @@ everything else:
 - `fake_radio.py` for Radio Browser; its "Artcheck" stations' logos are
   `fake_art.py`'s art, good and hostile (an endless body, too big, 60 zTXt
   chunks of 7 MiB, an SVG, a PDF, a PNG claiming 30000 pixels a side, a
-  redirect loop, one to `file://`, a trickle), served under `/art/`.
+  redirect loop, one to `file://`, a trickle), served under `/art/`, and one
+  station's logo is a file on this machine (`file://`).
   `--only remote-art` checks that the good ones show and the rest show the
-  note, that the shell's memory stays put, and that no Image in the panel, the
-  bar or the setup windows has a remote source;
+  note, that the shell's memory stays put, that no Image in the panel, the
+  bar or the setup windows has a remote source or a file omarock didn't make,
+  and that mpd's own covers still show;
 - `fake_charts.py` for Wikipedia: 1985's chart, in the shapes Wikipedia's pages
   use (1984's the same), 1982's in a page made to slow a parser down, 1983's
   too big to read, and no page for any other year;

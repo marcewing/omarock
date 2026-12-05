@@ -7,9 +7,10 @@ import "Mpd.js" as Mpd
 // stream's ICY artwork) as the files tools/omarock-art makes of it. An Image
 // never gets a remote address: Qt reads one whole and decodes whatever its
 // bytes say it is, on the thread the bar and every plugin share. local(url)
-// is what an Image may show: a file:// URL as it is (mpd's covers), else the
-// helper's file once it's made, and "" until then, for one it refused and for
-// anything else. Asking is what fetches it, the newest first (the rows in
+// is what an Image may show: a file:// URL omarock made (mpd's covers, the
+// helper's files: ArtStore.own) as it is, else the helper's file once it's
+// made, and "" until then, for one it refused and for anything else, another
+// file:// URL included. Asking is what fetches it, the newest first (the rows in
 // view), a batch to each of a few helpers at once. Shared by the panels
 // (ArtStore.js).
 Item {
@@ -38,7 +39,7 @@ Item {
   function local(url) {
     var address = String(url || "")
     if (address === "" || root.version < 0) return ""
-    if (address.indexOf("file://") === 0) return address
+    if (address.indexOf("file://") === 0) return Store.isOwn(address) ? address : ""
     // An address with a space or a control character in it (a line break
     // would make it two on the helper's stdin) is no address.
     if (!/^https?:\/\//i.test(address) || address.length > 4096 || /[\u0000-\u0020\u007f]/.test(address)) return ""
@@ -69,6 +70,7 @@ Item {
   // still shows it (retry).
   function answer(url, file, again, why) {
     if (Store.pending[url] === root) delete Store.pending[url]
+    if (file !== "") Store.ownFile(file)
     var soon = file === "" && again < 3600
     Store.answers[url] = { file: file, why: why, until: soon ? Date.now() + again * 1000 : 0 }
     if (soon) retry.start()

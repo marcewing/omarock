@@ -641,7 +641,7 @@ Item {
   // The now playing card's art: the song's once there's a file of it to
   // show, else the station's logo.
   readonly property string art: root.song.art && root.covers && root.covers.local(root.song.art) !== "" ? root.song.art
-    : root.station ? root.station.favicon || "" : ""
+    : root.station ? Radio.logoOf(root.station) : ""
 
   // The station playing, looked up if it isn't known yet (after a restart).
   // And what it sends learned from (titleTimer).

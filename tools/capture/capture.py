@@ -5151,10 +5151,13 @@ def remote_art_scenario(host, output, socket_path, failures):
     tools/omarock-art fetches and checks each, and an Image shows its file.
     The "Artcheck" stations' logos (fake_art.py) are good and hostile; the
     good ones show, the rest show the note, and nothing remote reaches an
-    Image, in the panel, the bar or the setup windows."""
+    Image, in the panel, the bar or the setup windows. Nor does a file on
+    this machine omarock didn't make (a station's logo can name one)."""
     import hashlib
     base = BRIDGE["radio"] + "/art/"
     art_dir = Path(host.env["HOME"]) / ".cache/omarock/art"
+    music = Path(host.env["HOME"]).parent / "music"
+    outside = Path(host.env["HOME"]).parent / "outside.png"
     good = ["good.jpg", "good.png", "ztxt.png", "favicon.ico", "logo.gif"]
     bad = ["endless.png", "big.png", "big-chunked.png", "logo.svg", "not-an-image.png", "huge.png", "pdf.png",
            "loop", "to-file", "trickle.png"]
@@ -5177,10 +5180,18 @@ def remote_art_scenario(host, output, socket_path, failures):
         key = hashlib.sha256(url.encode()).hexdigest()
         return [i["shown"] and i["status"] == 1 for i in found if key in i["source"]]
 
+    def foreign(found):
+        """Images given a file omarock didn't make: neither its art cache's nor
+        the music folder's."""
+        ours = ("file://" + str(art_dir) + "/", "file://" + str(music) + "/")
+        return [f"{i['window']}:{i['name']} {i['source'][:80]}" for i in found
+                if i["source"].startswith("file:") and not urllib.parse.unquote(i["source"]).startswith(ours)]
+
     def walk(what):
         found = images()
         check(found and not remote(found), f"{what}: no Image has a remote source ({len(found)} Images): "
               + "; ".join(remote(found)[:4]), failures)
+        check(not foreign(found), f"{what}: no Image has a file omarock didn't make: " + "; ".join(foreign(found)[:4]), failures)
         return found
 
     bridge = f"http://127.0.0.1:{BRIDGE['port']}"
@@ -5195,7 +5206,7 @@ def remote_art_scenario(host, output, socket_path, failures):
     host.call("typeKeys", "artcheck")
     wait_for(lambda: host.state()["query"] == "artcheck" and not host.state()["searching"], "station search")
     rows = host.state()["rows"]
-    check(len(rows) == len(good + bad) and all(r.startswith("station:Artcheck ") for r in rows),
+    check(len(rows) == len(good + bad) + 1 and all(r.startswith("station:Artcheck ") for r in rows),
           "search finds a station for each logo: " + ", ".join(rows[:3]), failures)
     urls = {n: base + n for n in good + bad}
 
@@ -5228,6 +5239,11 @@ def remote_art_scenario(host, output, socket_path, failures):
     host.settle(1)
     found = walk("the station list, scrolled")
     check(not any(showing(urls[n], found) for n in bad), "nothing of theirs is shown", failures)
+    # A logo that names a file on this machine: never given to an Image.
+    s = host.state()
+    at = s["rows"].index("station:Artcheck outside.png")
+    check(not s["rowCovers"][at] and not any(outside.name in i["source"] for i in found),
+          "a station whose logo is a file on this machine (file://) shows the note", failures)
     grown = rss() - before
     check(grown < 100 * 1024 * 1024, f"the shell's memory stays put ({grown / 1048576:.0f} MiB more)", failures)
     made = [p for p in art_dir.iterdir() if not p.name.startswith(".")] if art_dir.exists() else []
@@ -5241,7 +5257,14 @@ def remote_art_scenario(host, output, socket_path, failures):
     split = urls["good.png"] + "\n" + base + "split.png"
     check(host.call("artLocal", split) == "" and host.call("artState", split) == ""
           and host.call("artLocal", file_url := "file://" + str(ztxt)) == file_url,
-          "an address with a line break isn't asked for; a file:// one shows as it is", failures)
+          "an address with a line break isn't asked for; a file omarock-art made shows as it is", failures)
+    # Any other file:// address is a path someone else chose (a station's
+    # logo, a service's artwork): never shown, whatever its spelling.
+    others = ["file://" + str(outside), "file://localhost" + str(outside), "FILE://" + str(outside), "file:///dev/null",
+              "file://" + str(art_dir) + "/../../../../outside.png", "file://" + str(ztxt) + "?x"]
+    check(all(host.call("artLocal", u) == "" and host.call("artState", u) == "" for u in others),
+          "a file:// address omarock didn't make shows nothing, and isn't fetched: "
+          + repr({u: host.call("artLocal", u) for u in others if host.call("artLocal", u) != ""}), failures)
     # The marketplace's review (Medium, SSRF): a logo's or ICY artwork's
     # address is anyone's to choose, so one off the public internet (a router,
     # a cloud's metadata service, this machine) is refused before any
@@ -5315,6 +5338,17 @@ def remote_art_scenario(host, output, socket_path, failures):
     host.call("open")
     wait_for(lambda: host.state()["opened"], "open")
     to_source(host, "local")
+
+    # Your own covers, mpd's, still show.
+    def covers(name):
+        return [i for i in images() if urllib.parse.unquote(i["source"]).endswith("/" + name + "/cover.png")]
+    host.call("press", "/")
+    host.call("typeKeys", "basement")
+    wait_for(lambda: host.state()["query"] == "basement" and not host.state()["searching"], "search")
+    wait_for(lambda: any(i["shown"] and i["status"] == 1 for i in covers("Basement Tapes")), "your own cover, in search", timeout=10)
+    check(True, "a cover of your own, from mpd's music folder, shows", failures)
+    walk("your own covers")
+    host.call("press", "Escape")
     host.call("close")
 
 

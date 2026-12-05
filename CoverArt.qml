@@ -1,6 +1,7 @@
 import QtQuick
 import qs.Commons
 import qs.Commons as Commons
+import "ArtStore.js" as Store
 
 // Album cover, or a quiet music-note tile when the album has none (common
 // until beets has fetched it, and for compilations and bootlegs), and while a
@@ -14,7 +15,7 @@ Item {
   property color foreground: Commons.Color.foreground
   property string fontFamily: Style.font.family
 
-  readonly property string shown: root.art ? root.art.local(root.source) : root.source.indexOf("file://") === 0 ? root.source : ""
+  readonly property string shown: root.art ? root.art.local(root.source) : Store.isOwn(root.source) ? root.source : ""
   readonly property bool showingImage: image.status === Image.Ready && root.shown !== ""
 
   Rectangle {
