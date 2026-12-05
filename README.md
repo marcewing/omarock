@@ -212,9 +212,11 @@ network interface, your network too. Add
 RuntimeDirectory=mpd
 ```
 
-Then `systemctl --user daemon-reload && systemctl --user enable --now mpd`. With
-an address of its own, mpd no longer listens on port 6600. Leave mpd's packaged
-`mpd.socket` unit off: it opens port 6600 on every interface too.
+Then `systemctl --user daemon-reload && systemctl --user enable mpd && systemctl --user restart mpd`
+(a restart, so an mpd that was already running takes the new config and
+drop-ins too). With an address of its own, mpd no longer listens on port 6600.
+Leave mpd's packaged `mpd.socket` unit off: it opens port 6600 on every
+interface too.
 
 **Other mpd clients** (`mpc`, ncmpcpp, rmpc) look for mpd on TCP unless
 `MPD_HOST` says where it is. This sets it for everything you start, from your
@@ -275,7 +277,7 @@ ExecStart=
 ExecStart=mpd-mpris -no-instance -network unix -host "%t/mpd/socket"
 ```
 
-Then `systemctl --user daemon-reload && systemctl --user enable --now mpd-mpris`.
+Then `systemctl --user daemon-reload && systemctl --user enable mpd-mpris && systemctl --user restart mpd-mpris`.
 
 **Album covers** come from an image in each album's folder, named `cover`,
 `folder`, `front` or `album` (`cover.jpg`, say).

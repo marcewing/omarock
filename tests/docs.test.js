@@ -75,3 +75,16 @@ test("no coding-agent instructions in the tree", () => {
     || /(^|\/)\.github\/(copilot-instructions\.md|instructions\/|prompts\/)/.test(f))
   assert.deepEqual(agents, [])
 })
+
+// A service takes a config changed by hand only when it starts again, and
+// `enable --now` doesn't restart one that's running (mpd still on port 6600,
+// say): after a daemon-reload for mpd or mpd-mpris, the docs restart it.
+test("the docs restart mpd and mpd-mpris after changing their config", () => {
+  const problems = []
+  for (const file of texts())
+    fs.readFileSync(file, "utf8").split("\n").forEach((line, i) => {
+      if (/daemon-reload.*enable --now (mpd|mpd-mpris)\b/.test(line))
+        problems.push(`${path.relative(root, file)}:${i + 1}: ${line.trim()}`)
+    })
+  assert.deepEqual(problems, [])
+})
