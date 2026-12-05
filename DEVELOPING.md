@@ -72,7 +72,7 @@ mpd with mpd's `null` output, or a private PipeWire.
 | `apple-bridge/` | The Apple Music bridge, a macOS app, and its API (`API.md`) |
 | `patches/` | The mpd-mpris patch that makes Apple Music's stream play well, and the mpd one (merged upstream) |
 | `tools/` | Installers (`install-audio`, `install-spotify`, `install-sxm`, `install-radio`, `update-soloist`, `build-mpd-mpris`; `pin-sxm` writes `sxm/requirements.txt`), CLIs (`omarock-am`, `omarock-sp`, `omarock-volume`, `omarock-account`, `omarock-sources`, `omarock-resolve`), how `./install` and `omarock-account` change your files (`omarock-files`), the panel's cover fetcher (`omarock-art`), and the test harness (`capture/`) |
-| `tests/` | node tests for the pure helpers, `test_art.py` for `tools/omarock-art`, `test_install_files.py` for how `./install` changes your files, `test_install_sound.py` for the sound step's output names, and `test_install_sxm.py` for `tools/install-sxm` |
+| `tests/` | node tests for the pure helpers, `test_art.py` for `tools/omarock-art`, `test_install_files.py` for how `./install` changes your files, `test_install_sound.py` for the sound step's output names, `test_install_sxm.py` for `tools/install-sxm`, and `test_update_soloist.py` for `tools/update-soloist status` |
 
 ## How it works
 
@@ -444,7 +444,11 @@ mpd with mpd's `null` output, or a private PipeWire.
   `./install` or `update-soloist install`, and only if it's yours: another
   account's file, one other accounts can change, or one in a folder they can,
   is refused. Reading it is bounded (100 MB, a few hundred files, its program
-  256 MB, a minute a step), on disk, not in `/tmp`.
+  256 MB, a minute a step), on disk, not in `/tmp`, in one folder
+  (`~/.cache/omarock/soloist-read`, under a lock) emptied before each read:
+  a read the panel's deadline cuts short stops whole, its tars too (in the
+  caller's process group, `timeout --foreground`), and leaves only that
+  folder (`tests/test_update_soloist.py`).
   `tools/update-soloist` reads the download without running it (an x86-64
   program importing glibc's `__libc_start_main` and `accept`/`accept4`, which
   the shim needs; its build number, the time it was built, says whether it's
@@ -475,6 +479,7 @@ python3 -I tests/test_bridge_token.py                   # the bridge's token goe
 python3 -I radio/test_relay.py                          # omarock-radio: public servers only, no playlists
 python3 -I tests/test_install_sound.py                  # an output's name never reaches the terminal raw
 python3 -I tests/test_install_sxm.py                    # install-sxm: wheels only, your pip settings left out
+python3 -I tests/test_update_soloist.py                 # update-soloist status, cut short by a deadline
 python3 -I spotify/test_soloist_shim.py
 dbus-run-session -- python3 -I spotify/test_mpris.py
 apple-bridge/test-scripts.zsh                           # on a Mac: the bridge scripts
