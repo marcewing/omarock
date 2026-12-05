@@ -92,13 +92,17 @@ SVG = (b'<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="6
        b'<rect width="64" height="64" fill="#c03030"/></svg>\n')
 HUGE = PNG + chunk(b"IHDR", struct.pack(">IIBBBBB", 30000, 30000, 8, 2, 0, 0, 0)) \
     + chunk(b"IDAT", zlib.compress(b"\0" * 1000)) + chunk(b"IEND", b"")
+# 4096 by 1: within the side limit, a few hundred bytes, and a decode that
+# crops would grow it to hundreds of megabytes (CoverImage.qml).
+THIN = PNG + chunk(b"IHDR", struct.pack(">IIBBBBB", 4096, 1, 8, 2, 0, 0, 0)) \
+    + chunk(b"IDAT", zlib.compress(b"\0" + bytes((200, 60, 60)) * 4096)) + chunk(b"IEND", b"")
 NOT_AN_IMAGE = b"<html><body>Not found, but said to be a PNG</body></html>\n" * 20
 BIG = 3 * 1024 * 1024
 
 NAMES = ["good.jpg", "good.png", "progressive.jpg", "ztxt.png", "favicon.ico", "logo.gif", "interlaced.gif",
          "endless.png", "big.png", "big-chunked.png", "logo.svg", "not-an-image.png", "huge.png",
          "loop", "to-file", "to-http", "hops-3", "hops-4", "trickle.png", "webp.png", "pdf.png", "missing.png",
-         "to-private", "to-localhost"]
+         "to-private", "to-localhost", "thin.png"]
 
 
 def serve(handler, name):
@@ -153,6 +157,7 @@ def serve(handler, name):
     if name == "logo.svg": return reply(SVG, "image/svg+xml")
     if name == "not-an-image.png": return reply(NOT_AN_IMAGE)
     if name == "huge.png": return reply(HUGE)
+    if name == "thin.png": return reply(THIN)
     if name == "loop": return redirect("/art/loop-again")
     if name == "loop-again": return redirect("/art/loop")
     if name == "to-file": return redirect("file:///etc/hostname")

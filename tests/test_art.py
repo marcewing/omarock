@@ -317,6 +317,7 @@ def main():
                            ("big-chunked.png", "bigger than 2 MiB"), ("logo.svg", "an SVG"),
                            ("not-an-image.png", "not a JPEG, PNG, GIF or icon"),
                            ("huge.png", "an image of 30000 by 30000, over 4096 a side"),
+                           ("thin.png", "an image of 4096 by 1, too thin for a cover"),
                            ("loop", "more than 3 redirects"), ("hops-4", "more than 3 redirects"),
                            ("to-file", "not an http or https address"), ("webp.png", "a WebP image"),
                            ("pdf.png", "not a JPEG, PNG, GIF or icon"), ("missing.png", "its server said 404"),
@@ -486,6 +487,18 @@ def main():
     check("a PNG cut short is refused", refused("", lambda: art.clean_png(good[:-12])) == "a PNG that ends early")
     check("a 4096-pixel side is the most", art.check_size(4096, 4096) is None
           and refused("", lambda: art.check_size(4097, 1)) is not None and refused("", lambda: art.check_size(0, 1)) is not None)
+    check("a long side of at most 4 times the short one, either way",
+          art.check_size(400, 100) is None and art.check_size(100, 400) is None
+          and refused("", lambda: art.check_size(401, 100)) == "an image of 401 by 100, too thin for a cover"
+          and refused("", lambda: art.check_size(1, 4096)) == "an image of 1 by 4096, too thin for a cover"
+          and refused("", lambda: art.check_size(256, 1, 256)) == "an image of 256 by 1, too thin for a cover")
+    thin_png = png_with(64, 2, 8, 2, art.png_data_size(64, 2, 8, 2, 0))
+    check("a thin PNG is refused", refused("", lambda: art.clean_png(thin_png)) == "an image of 64 by 2, too thin for a cover")
+    check("a thin JPEG is refused", refused("", lambda: art.clean_jpeg(jpeg_with()[:4 + 67] + bytes((0xFF, 0xC0))
+          + struct.pack(">HBHHB", 11, 8, 8, 64, 1) + jpeg_with()[4 + 67 + 2 + 8:]))
+          == "an image of 64 by 8, too thin for a cover")
+    thin_gif = (b"GIF89a" + struct.pack("<HHBBB", 100, 2, 0, 0, 0) + b",")
+    check("a thin GIF is refused", refused("", lambda: art.vet(thin_gif)) == "an image of 100 by 2, too thin for a cover")
 
     check("a JPEG's skeleton passes", art.clean_jpeg(jpeg_with()).endswith(b"\xff\xd9"))
     for sof, what in ((0xC3, "a lossless"), (0xC9, "an arithmetic-coded"), (0xC5, "a hierarchical")):

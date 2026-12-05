@@ -46,7 +46,7 @@ STATIONS = [
 # found by searching "artcheck", in this order; and one whose logo is a file
 # on this machine (OUTSIDE), which no Image may be given.
 ART = ["good.jpg", "good.png", "ztxt.png", "favicon.ico", "logo.gif", "endless.png", "big.png", "big-chunked.png",
-       "logo.svg", "not-an-image.png", "huge.png", "pdf.png", "loop", "to-file", "trickle.png", "outside.png"]
+       "logo.svg", "not-an-image.png", "huge.png", "pdf.png", "loop", "to-file", "trickle.png", "thin.png", "outside.png"]
 OUTSIDE = None
 STATIONS += [(f"st-art-{n}", f"Artcheck {n}", "Nowhere", "test", "MP3", 128, 0, 50 - i, "808080")
              for i, n in enumerate(ART)]

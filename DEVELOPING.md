@@ -44,7 +44,7 @@ mpd with mpd's `null` output, or a private PipeWire.
 | `MpdClient.qml` | The mpd connection: an idle socket for change events, a command socket; the volume (mpd's, or the audio bus's) |
 | `Mpd.js` | Pure helpers: quoting, parsing, accent-insensitive patterns, albums, covers |
 | `PlayerCard.qml` | Now playing, seek, transport, volume |
-| `TrackRow.qml`, `CoverArt.qml` | A row of any list, and a cover with a placeholder |
+| `TrackRow.qml`, `CoverArt.qml`, `CoverImage.qml` | A row of any list, a cover with a placeholder, and the cover's image, cropped to its box and decoded at no more than twice it, whatever its shape (the bar's cover too) |
 | `ArtCache.qml`, `ArtStore.js` | Remote cover art (Apple Music's, Spotify's, SiriusXM's, a station's logo, a stream's ICY artwork) as the local files `tools/omarock-art` makes of it, the only thing a cover's Image is given (below, "Covers, fetched and checked outside the shell"); one answer serves every panel (`ArtStore.js`) |
 | `KeysHelp.qml`, `InfoCard.qml`, `PlaylistPicker.qml` | The key list (`?`, over the panel or in its own window), the info card (`i`), the playlist picker (`A`) |
 | `Hints.js` | Pure helpers: the hint line's keys, fitted to its fixed number of lines |
@@ -312,7 +312,7 @@ mpd with mpd's `null` output, or a private PipeWire.
   machine only if this account runs it, but only as the address asked for or a
   redirect that stays on that server, under that path, with no `.` or `..` in
   it. It keeps only what the bytes say: JPEG and PNG of at most 4096 a
-  side, a PNG cut to IHDR, PLTE, tRNS, IDAT and IEND, its image data
+  side, the long side at most 4 times the short, a PNG cut to IHDR, PLTE, tRNS, IDAT and IEND, its image data
   inflating to its size and no more, a JPEG cut to its frame, tables and
   scans and its JFIF and Adobe markers; a Windows icon (most favicons) or a
   GIF's first frame it draws into a PNG; SVG, WebP and the rest are refused.
@@ -320,6 +320,13 @@ mpd with mpd's `null` output, or a private PipeWire.
   address's SHA-256. A refusal is remembered, a day, or 2 minutes for one that
   may pass (a server that didn't answer), so a bad address isn't fetched
   again each time its row comes into view; files unused for 30 days go.
+  And every cover, mpd's included, is decoded at no more than twice its box
+  (`CoverImage`): an Image that crops (`PreserveAspectCrop`) with a
+  `sourceSize` has Qt decode the image at the size that covers it, growing a
+  thin one, and a cover.png of 1024 by 1 took 3 GB that way in the harness.
+  Stretched, `sourceSize` is a bound Qt only shrinks to, and `CoverImage`
+  crops what it decoded; an image too thin to keep a pixel across decodes
+  empty and shows the note.
   `tests/test_art.py` runs the helper against `tools/capture/fake_art.py`'s
   good and hostile art, and `--only remote-art` checks the panel with it
   (below).
@@ -434,13 +441,14 @@ everything else:
 - `fake_sxm.py` for omarock-sxm;
 - `fake_radio.py` for Radio Browser; its "Artcheck" stations' logos are
   `fake_art.py`'s art, good and hostile (an endless body, too big, 60 zTXt
-  chunks of 7 MiB, an SVG, a PDF, a PNG claiming 30000 pixels a side, a
-  redirect loop, one to `file://`, a trickle), served under `/art/`, and one
+  chunks of 7 MiB, an SVG, a PDF, a PNG claiming 30000 pixels a side, one of
+  4096 by 1, a redirect loop, one to `file://`, a trickle), served under `/art/`, and one
   station's logo is a file on this machine (`file://`).
   `--only remote-art` checks that the good ones show and the rest show the
   note, that the shell's memory stays put, that no Image in the panel, the
   bar or the setup windows has a remote source or a file omarock didn't make,
-  and that mpd's own covers still show;
+  that mpd's own covers still show, and that one of 1024 by 1 is decoded no
+  bigger than its box;
 - `fake_charts.py` for Wikipedia: 1985's chart, in the shapes Wikipedia's pages
   use (1984's the same), 1982's in a page made to slow a parser down, 1983's
   too big to read, and no page for any other year;

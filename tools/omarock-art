@@ -30,7 +30,8 @@ makes. For each it answers a line of JSON on stdout, as each is done:
   asked for, or a redirect that stays on it: a redirect from anywhere else
   to a local source is refused too.
 - Only what its bytes say it is, never what the server says: JPEG and PNG, at
-  most 4096 pixels a side. A PNG keeps only the chunks that draw it (IHDR,
+  most 4096 pixels a side, its long side at most 4 times its short one (a
+  cover is shown in a square). A PNG keeps only the chunks that draw it (IHDR,
   PLTE, tRNS, IDAT, IEND), and its image data must inflate to its size and no
   more; a JPEG keeps its frame, tables and scans and its JFIF and Adobe
   markers. A Windows icon (most favicons) and a GIF (its first frame) are
@@ -63,6 +64,7 @@ import zlib
 DEADLINE = 10.0
 MAX_BYTES = 2 * 1024 * 1024
 MAX_SIDE = 4096
+MAX_SHAPE = 4
 MAX_GIF_SIDE = 1024
 MAX_SCANS = 100
 MAX_REDIRECTS = 3
@@ -384,9 +386,13 @@ def fetch(url, until, max_bytes, sources=()):
 
 # ---------- Checking ----------
 
-def check_size(width, height, most=MAX_SIDE):
+def check_size(width, height, most=MAX_SIDE, shape=True):
     if not (0 < width <= most and 0 < height <= most):
         raise Refused(f"an image of {width} by {height}, over {most} a side")
+    # A cover is shown in a square: a thin strip shows next to nothing of
+    # itself there, and grows huge in a decode that crops (CoverImage.qml).
+    if shape and max(width, height) > MAX_SHAPE * min(width, height):
+        raise Refused(f"an image of {width} by {height}, too thin for a cover")
 
 
 def chunk(kind, body):
@@ -681,7 +687,7 @@ def gif_png(data):
             if own & 0x80:
                 palette = data[pos:pos + 3 * (2 << (own & 7))]
                 pos += len(palette)
-            check_size(w, h, MAX_GIF_SIDE)
+            check_size(w, h, MAX_GIF_SIDE, shape=False)
             minimum = data[pos]
             coded, pos = sub_blocks(data, pos + 1)
             indexes = lzw(coded, minimum, w * h)

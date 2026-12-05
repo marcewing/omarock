@@ -47,7 +47,7 @@ PLUGIN_FILES = ["BarWidget.qml", "Panel.qml", "MpdClient.qml", "Mpd.js", "Player
                 "Apple.js", "AppleClient.qml", "Sxm.js", "SxmClient.qml", "Radio.js", "RadioClient.qml", "Places.js", "places.tsv", "ScrollingText.qml", "Info.js", "InfoCard.qml",
                 "Settings.js", "Hints.js", "TimeMachine.js", "Keeper.js", "ChartStore.js", "ChartClient.qml", "YearPicker.qml",
                 "Setup.js", "SetupView.qml", "History.js", "HistoryClient.qml", "Paging.js", "Wave.js", "WavyOutline.qml", "Heard.js", "StdinProcess.qml", "ListenerCheck.qml",
-                "GuardedField.qml", "Editing.js", "Job.qml", "Reply.js", "Fetch.qml", "ArtCache.qml", "ArtStore.js",
+                "GuardedField.qml", "Editing.js", "Job.qml", "Reply.js", "Fetch.qml", "ArtCache.qml", "ArtStore.js", "CoverImage.qml",
                 "tools/omarock-account", "tools/omarock-sources", "tools/update-soloist", "tools/omarock-resolve", "tools/omarock-art",
                 "apple-bridge/app/project.yml"]
 THEME = "/usr/share/omarchy/themes/ristretto/colors.toml"
@@ -5152,7 +5152,8 @@ def remote_art_scenario(host, output, socket_path, failures):
     The "Artcheck" stations' logos (fake_art.py) are good and hostile; the
     good ones show, the rest show the note, and nothing remote reaches an
     Image, in the panel, the bar or the setup windows. Nor does a file on
-    this machine omarock didn't make (a station's logo can name one)."""
+    this machine omarock didn't make (a station's logo can name one), and
+    no cover, whatever its shape, is decoded at more than twice its box."""
     import hashlib
     base = BRIDGE["radio"] + "/art/"
     art_dir = Path(host.env["HOME"]) / ".cache/omarock/art"
@@ -5160,7 +5161,7 @@ def remote_art_scenario(host, output, socket_path, failures):
     outside = Path(host.env["HOME"]).parent / "outside.png"
     good = ["good.jpg", "good.png", "ztxt.png", "favicon.ico", "logo.gif"]
     bad = ["endless.png", "big.png", "big-chunked.png", "logo.svg", "not-an-image.png", "huge.png", "pdf.png",
-           "loop", "to-file", "trickle.png"]
+           "loop", "to-file", "trickle.png", "thin.png"]
 
     def rss():
         for line in Path(f"/proc/{BRIDGE['qs_pid']}/status").read_text().splitlines():
@@ -5234,7 +5235,7 @@ def remote_art_scenario(host, output, socket_path, failures):
     host.call("scrollListToEnd")
     states = settle(bad, "the rest", 45)
     check(all(states[n].startswith("refused") for n in bad), "the rest are refused (an endless body, too big, SVG, "
-          "not an image, 30000 pixels a side, PDF, a redirect loop, a redirect to file://, a trickle): "
+          "not an image, 30000 pixels a side, PDF, a redirect loop, a redirect to file://, a trickle, 4096 by 1): "
           + repr({n: states[n] for n in bad}), failures)
     host.settle(1)
     found = walk("the station list, scrolled")
@@ -5339,16 +5340,53 @@ def remote_art_scenario(host, output, socket_path, failures):
     wait_for(lambda: host.state()["opened"], "open")
     to_source(host, "local")
 
-    # Your own covers, mpd's, still show.
+    # Your own covers, mpd's, still show. And one no cover is shaped like
+    # (1024 by 1, as a cover.png in the music folder could be) is decoded no
+    # bigger than twice its box, in a row, on the card and in the bar: a
+    # decode that crops made it 180,224 by 176 on the card, and 3 GB in all.
+    # It stays in the folder, where it shows the note.
+    import struct
+    import zlib
+
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    thin = music / "The Quiet Riots/Live at the Basement/cover.png"
+    thin.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1024, 1, 8, 2, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(b"\0" + bytes((60, 60, 200)) * 1024)) + chunk(b"IEND", b""))
+    host.call("close")
+    host.call("open")
+    wait_for(lambda: host.state()["opened"], "open")
+    before = rss()
+
     def covers(name):
         return [i for i in images() if urllib.parse.unquote(i["source"]).endswith("/" + name + "/cover.png")]
+    # Played, so its folder is looked at again (a scenario before may have
+    # found it had none).
+    song = next(l[6:] for l in mpd_query(socket_path, 'find "(album == \\"Live at the Basement\\")"') if l.startswith("file: "))
+    was = mpd_state(socket_path).get("songid")
+    added = next(l[4:] for l in mpd_query(socket_path, f'addid "{song}"') if l.startswith("Id: "))
+    mpd_client(socket_path, "playid " + added)
+    wait_for(lambda: host.state()["nowPlaying"].startswith("Intro"), "a song of the album playing")
+    wait_for(lambda: sum(i["status"] == 1 for i in covers("Live at the Basement")) >= 2, "the thin cover on the card and in the bar",
+             timeout=10)
     host.call("press", "/")
     host.call("typeKeys", "basement")
     wait_for(lambda: host.state()["query"] == "basement" and not host.state()["searching"], "search")
     wait_for(lambda: any(i["shown"] and i["status"] == 1 for i in covers("Basement Tapes")), "your own cover, in search", timeout=10)
     check(True, "a cover of your own, from mpd's music folder, shows", failures)
+    wait_for(lambda: sum(i["status"] == 1 for i in covers("Live at the Basement")) >= 3, "the thin cover in its row too",
+             timeout=10)
+    host.settle(1)
+    found = covers("Live at the Basement")
+    check(all(i["decoded"][0] * i["decoded"][1] <= 720 * 720 for i in found),
+          "a cover 1024 by 1 is decoded no bigger than its box's bound: " + repr([i["decoded"] for i in found]), failures)
+    check(not any(i["shown"] for i in found), "and shows the note, too thin to show a pixel across", failures)
+    grown = rss() - before
+    check(grown < 50 * 1024 * 1024, f"the shell's memory stays put ({grown / 1048576:.0f} MiB more)", failures)
     walk("your own covers")
     host.call("press", "Escape")
+    if was: mpd_client(socket_path, "playid " + was)
+    mpd_client(socket_path, "deleteid " + added)
     host.call("close")
 
 

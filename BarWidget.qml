@@ -128,21 +128,18 @@ BarWidget {
           color: Style.normalFillFor(root.barForeground, Commons.Color.accent)
         }
 
-        Image {
+        // Decoded at the box's size, whatever the cover's shape (CoverImage).
+        CoverImage {
           id: cover
           anchors.fill: parent
           anchors.margins: 1
           source: root.showSong ? root.coverFile : ""
-          sourceSize.width: Math.round(width * Screen.devicePixelRatio)
-          sourceSize.height: Math.round(height * Screen.devicePixelRatio)
-          fillMode: Image.PreserveAspectCrop
-          asynchronous: true
-          smooth: true
+          reach: Screen.devicePixelRatio
         }
 
         Text {
           anchors.centerIn: parent
-          visible: root.coverFile === "" || cover.status === Image.Error
+          visible: root.coverFile === "" || cover.failed
           textFormat: Text.PlainText
           text: "󰝚"
           color: root.barForeground

@@ -16,7 +16,7 @@ Item {
   property string fontFamily: Style.font.family
 
   readonly property string shown: root.art ? root.art.local(root.source) : Store.isOwn(root.source) ? root.source : ""
-  readonly property bool showingImage: image.status === Image.Ready && root.shown !== ""
+  readonly property bool showingImage: image.shown && root.shown !== ""
 
   Rectangle {
     anchors.fill: parent
@@ -36,17 +36,12 @@ Item {
     }
   }
 
-  Image {
+  // Decoded at no more than twice the box, whatever the cover's shape.
+  CoverImage {
     id: image
     anchors.fill: parent
     source: root.shown
-    asynchronous: true
-    cache: true
-    smooth: true
     mipmap: true
-    fillMode: Image.PreserveAspectCrop
-    sourceSize.width: Math.round(root.width * 2)
-    sourceSize.height: Math.round(root.height * 2)
     visible: root.showingImage
   }
 }

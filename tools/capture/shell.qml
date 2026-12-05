@@ -234,7 +234,8 @@ ShellRoot {
     if (item.sourceSize !== undefined && typeof item.status === "number" && typeof item.fillMode === "number"
         && item.source !== undefined)
       out.push({ window: window, name: item.objectName || (item.parent ? item.parent.objectName : "") || "",
-        source: String(item.source), status: item.status, shown: item.visible === true })
+        source: String(item.source), status: item.status, shown: item.visible === true,
+        decoded: [item.implicitWidth, item.implicitHeight] })
     var children = item.children || []
     for (var i = 0; i < children.length; i++) host.imagesIn(children[i], window, out)
     return out
