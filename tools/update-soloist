@@ -13,6 +13,10 @@
 #   tools/update-soloist install [ARCHIVE]    install ARCHIVE (or the newest
 #                                    download, once you've said yes to it),
 #                                    then check it
+#   tools/update-soloist install --expect 'DEV:INODE SIZE TIME' ARCHIVE
+#                                    only if ARCHIVE is still the file shown
+#                                    (./install asks about it, as stat -c
+#                                    '%d:%i %s %Y' gave it then)
 #   tools/update-soloist check       check the build installed (one you put
 #                                    there yourself, say)
 #
@@ -387,26 +391,33 @@ check() {
 # What offer showed: the download it asked about, as it was (size and time).
 offered=""
 offer() {
-  local archive=$1 size saved origin answer from=no
+  local archive=$1 size saved origin answer
   offered=$(stat -c '%d:%i %s %Y' -- "$archive")
   size=$(numfmt --to=iec --suffix=B "$(stat -c %s -- "$archive")")
   saved=$(date -d "@$(stat -c %Y -- "$archive")" '+%b %-d at %H:%M')
   origin=$(origin_of "$archive")
+  # Where it came from is only what the file says, which anything that can
+  # write it can say too: the answer starts at No either way.
   if [[ $origin == https://soloist-builds.spotifycdn.com/* ]]; then
-    from=yes
-    say "Found $(name_of "$archive") ($size, saved $saved), from Spotify's soloist-builds.spotifycdn.com."
+    say "Found $(name_of "$archive") ($size, saved $saved). Your browser recorded that it came from Spotify's soloist-builds.spotifycdn.com."
   else
     say "Found $(name_of "$archive") ($size, saved $saved). Where it came from isn't recorded: install it only if you downloaded it from Spotify's page yourself."
   fi
   [[ -t 0 && -t 1 ]] || { wrong "not installed: run this on a terminal to answer, or name the file: tools/update-soloist install FILE"; return 1; }
-  if [[ $from == yes ]]; then read -r -p "  Install this Soloist? [Y/n] " answer || return 1; [[ ! $answer =~ ^[Nn] ]]
-  else read -r -p "  Install this Soloist? [y/N] " answer || return 1; [[ $answer =~ ^[Yy] ]]
-  fi
+  read -r -p "  Install this Soloist? [y/N] " answer || return 1
+  [[ $answer =~ ^[Yy] ]]
 }
 
 # install [ARCHIVE]: ARCHIVE, or the newest download once you've said yes.
+# --expect: ARCHIVE as it was when ./install showed it.
 install_build() {
-  local archive=${1:-} why built
+  local archive why built
+  if [[ ${1:-} == --expect ]]; then
+    [[ -n ${2:-} && -n ${3:-} ]] || { wrong "--expect needs what was shown, and the file"; return 1; }
+    offered=$2
+    shift 2
+  fi
+  archive=${1:-}
   if [[ -z $archive ]]; then
     archive=$(newest_download)
     [[ -n $archive && -f $archive ]] || { wrong "no Soloist download in your Downloads folder: download it from $page"; return 1; }

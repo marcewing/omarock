@@ -1295,18 +1295,24 @@ soloist_page=https://developer.spotify.com/documentation/soloist/reference/downl
 # A Soloist found in Downloads, shown as you'd want to see it before it's
 # installed: its name, size, when it was saved, and where your browser says it
 # came from. Nothing that turns up there is installed without a yes (a web page
-# can start a download too). STATUS: soloist_status's JSON.
+# can start a download too), and only as it was shown: soloist_shown, the
+# file's device, inode, size and time, which update-soloist install --expect
+# checks on the file it installs. Where it came from is only what the file
+# itself says, which anything that can write it can say too, so the answer
+# starts at No. STATUS: soloist_status's JSON.
+soloist_shown="" soloist_path=""
 soloist_offer() {
-  local d from=no saved
-  d=$(jq -c .download <<<"$1")
-  saved=$(date -d "@$(jq -r '.saved // 0' <<<"$d")" '+%b %-d at %H:%M')
-  if [[ $(jq -r '.origin // ""' <<<"$d") == https://soloist-builds.spotifycdn.com/* ]]; then
-    from=yes
-    explain "It's $(printable "$(basename "$(jq -r .path <<<"$d")")") ($(numfmt --to=iec --suffix=B "$(jq -r '.size // 0' <<<"$d")"), saved $saved), from Spotify's soloist-builds.spotifycdn.com."
+  local size saved
+  soloist_path=$(jq -r .download.path <<<"$1")
+  soloist_shown=$(stat -c '%d:%i %s %Y' -- "$soloist_path") || return 1
+  read -r _ size saved <<<"$soloist_shown"
+  saved=$(date -d "@$saved" '+%b %-d at %H:%M')
+  if [[ $(jq -r '.download.origin // ""' <<<"$1") == https://soloist-builds.spotifycdn.com/* ]]; then
+    explain "It's $(printable "$(basename "$soloist_path")") ($(numfmt --to=iec --suffix=B "$size"), saved $saved). Your browser recorded that it came from Spotify's soloist-builds.spotifycdn.com."
   else
-    explain "It's $(printable "$(basename "$(jq -r .path <<<"$d")")") ($(numfmt --to=iec --suffix=B "$(jq -r '.size // 0' <<<"$d")"), saved $saved). Your browser didn't record where it came from: install it only if you downloaded it from Spotify's page yourself."
+    explain "It's $(printable "$(basename "$soloist_path")") ($(numfmt --to=iec --suffix=B "$size"), saved $saved). Your browser didn't record where it came from: install it only if you downloaded it from Spotify's page yourself."
   fi
-  confirm "Install this Soloist?" $from
+  confirm "Install this Soloist?" no
 }
 # Soloist itself: the build you download from Spotify, installed and checked
 # with omarock's shim by tools/update-soloist. A newer download is installed;
@@ -1325,7 +1331,7 @@ step_soloist() {
       explain "Found Soloist in your Downloads folder."
     fi
     if soloist_offer "$st"; then
-      run "$repo/tools/update-soloist" install "$(jq -r .download.path <<<"$st")" || return 1
+      run "$repo/tools/update-soloist" install --expect "$soloist_shown" "$soloist_path" || return 1
       return 0
     fi
     if [[ $installed != true ]]; then
@@ -1355,7 +1361,7 @@ step_soloist() {
   if [[ -z $answers ]] && confirm "Open that page in your browser?"; then xdg-open "$soloist_page" >/dev/null 2>&1 & fi
   if wait_until "Waiting for Soloist in your Downloads folder (Ctrl-C stops waiting)…" 900 soloist_downloaded \
     && st=$(soloist_status) && soloist_offer "$st"; then
-    run "$repo/tools/update-soloist" install "$(jq -r .download.path <<<"$st")" || return 1
+    run "$repo/tools/update-soloist" install --expect "$soloist_shown" "$soloist_path" || return 1
   elif [[ $installed == true ]] && ((days < 90)); then
     note "Carrying on with the Soloist you have; it stops working in $((90 - days)) days"
   else

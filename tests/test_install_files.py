@@ -738,6 +738,31 @@ def switched_on(tmp):
     check("and run again, nothing", "rc=0" in r.stdout and ran == [], r.stdout + r.stderr + str(ran))
 
 
+def soloist_shown(tmp):
+    """L3: the Soloist installed is the one ./install showed, unchanged."""
+    h = Home(tmp, "soloist")
+    home = h.home
+    dl = home / "Downloads"
+    dl.mkdir(mode=0o700)
+    dl.chmod(0o700)
+    archive = dl / "soloist_release_x86_64.tar.gz"
+    archive.write_bytes(b"shown")
+    archive.chmod(0o600)
+    st = {"installed": None, "download": {"ok": True, "newer": True, "path": str(archive), "size": 5,
+                                          "saved": int(archive.stat().st_mtime), "origin": None}}
+    swap = (f'confirm() {{ rm -f "{archive}"; printf other >"{archive}"; chmod 600 "{archive}"; '
+            f'touch -d @{int(archive.stat().st_mtime)} "{archive}"; return 0; }}\n'
+            f"soloist_status() {{ printf '%s\\n' '{json.dumps(st)}'; }}\n")
+    r = h.sh(swap + "step_soloist; echo rc=$?")
+    check("step_soloist: a download replaced while the question waited isn't installed",
+          "rc=1" in r.stdout and "changed after you were shown it" in r.stdout + r.stderr
+          and not (home / ".local/lib/omarock-soloist/soloist").exists(), r.stdout + r.stderr)
+    r = h.sh(f"soloist_status() {{ printf '%s\\n' '{json.dumps(dict(st, download=dict(st['download'], origin='https://soloist-builds.spotifycdn.com/x')))}'; }}\n"
+             "step_soloist; echo rc=$?", answers="Install this Soloist?=n\n")
+    check("step_soloist: what the browser recorded is said as that, and the answer starts at No",
+          "Your browser recorded that it came from" in flat(r.stdout) and "Yes [No]" in r.stderr, r.stdout + r.stderr)
+
+
 def main():
     text = INSTALL.read_text()
     found = set(re.findall(r"^([a-z_]+)\(\)", text, re.M))
@@ -755,6 +780,7 @@ def main():
         mpd_backoff(tmp)
         mpris_command_line(tmp)
         switched_on(tmp)
+        soloist_shown(tmp)
     print(f"{len(failures)} failure(s)")
     sys.exit(1 if failures else 0)
 
