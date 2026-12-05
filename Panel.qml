@@ -3469,7 +3469,7 @@ Panel {
     'if ! t=$(readlink -f -- "$f") || [ ! -d "$(dirname -- "$t")" ]; then',
     '  echo "settings.json links to $(readlink -- "$f"), in a folder that isn\'t there" >&2; exit 3',
     'fi',
-    'exec 9<"$1" && flock -w 10 9 || { echo "something else is writing it: try again" >&2; exit 1; }',
+    'exec 9<"$1" && flock -w 10 9 || { echo "something else is writing settings.json: try again" >&2; exit 1; }',
     'changes=$(cat) && tmp= || exit 1',
     'trap \'[ -z "$tmp" ] || rm -f -- "$tmp"; exit 1\' HUP INT TERM',
     'for try in 1 2 3; do',
@@ -3478,7 +3478,7 @@ Panel {
     '  fi',
     '  was=$([ ! -e "$t" ] || sha256sum <"$t") && tmp=$(mktemp -- "$t.XXXXXX") || exit 1',
     '  if [ -e "$t" ] && ! { chgrp --reference="$t" -- "$tmp" && getfacl -cnpE -- "$t" | setfacl --set-file=- -- "$tmp"; }; then',
-    '    rm -f -- "$tmp"; echo "the new copy couldn\'t be given its group and access" >&2; exit 1',
+    '    rm -f -- "$tmp"; echo "its new copy couldn\'t be given settings.json\'s group and access" >&2; exit 1',
     '  fi',
     '  if grep -q \'[^[:space:]]\' "$t" 2>/dev/null; then',
     '    printf \'%s\' "$changes" | jq --slurpfile f "$t" \'if ($f | length) == 1 and ($f[0] | type) == "object" then $f[0] + . else error end\' >"$tmp" 2>/dev/null \\',
@@ -3489,7 +3489,7 @@ Panel {
     '  if [ "$([ ! -e "$t" ] || sha256sum <"$t")" = "$was" ] && mv -T -- "$tmp" "$t"; then exit 0; fi',
     '  rm -f -- "$tmp"; tmp=',
     'done',
-    'echo "it changed each time it was read: try again" >&2; exit 1'
+    'echo "settings.json kept changing as it was saved: try again" >&2; exit 1'
   ].join("\n")
 
   // An account, a key or the music folder (tools/omarock-account): the value
@@ -4209,8 +4209,8 @@ Panel {
     }
   }
   // Making what's at each path yours alone: folders, and files of yours with
-  // no other name (a hard link's other name can be anywhere, a file of yours
-  // someone else reads), never through a link, nor off the path's filesystem.
+  // no other name (a hard link's other name can be anywhere, on a file you
+  // share on purpose), never through a link, nor off the path's filesystem.
   // chmod -R follows a link named on its command line, and chmod follows one
   // put in a file's place after find looked: -h doesn't.
   readonly property string makePrivate: 'u=$(id -u) || exit 0; for p; do find "$p" -xdev \\( -type d -o -type f -links 1 \\) '

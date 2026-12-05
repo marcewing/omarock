@@ -515,7 +515,10 @@ everything else:
   Radio Browser's fakes answer as a hostile server could (`POST
   /v1/fake/hostile`), and `stuck-curl`, a curl that never ends: `--only
   bounded`. The panel's sh, jq and curl are the real ones, writing their
-  command lines down while a scenario asks (`argv-log`).
+  command lines down while a scenario asks (`argv-log`), and holding back
+  one whose command line has the text `$HOME/.argv-hold` holds, while that
+  file is there, so a scenario can change a file just before it runs
+  (`--only settings-file`).
 
 The panel finds the fakes through settings that are in no settings screen,
 only in the file (Settings.js): `spotifyService`, `sxmService`, `radioBrowser`,
