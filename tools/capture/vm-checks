@@ -143,7 +143,7 @@ check "and the doctor says so then too" grep -q "holds omarock-spotify's port" "
 wait "$held"
 # So does one on ::ffff:0.0.0.0 (listed as 0000000000000000FFFF000000000000),
 # which the checks before 1.0.15 didn't look for.
-as_other python3 -I -c 'import socket, time; s = socket.socket(socket.AF_INET6); s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0); s.bind(("::ffff:0.0.0.0", 8730)); s.listen(); time.sleep(10)' & held=$!
+as_other python3 -I -c 'import socket, time; s = socket.socket(socket.AF_INET6); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0); s.bind(("::ffff:0.0.0.0", 8730)); s.listen(); time.sleep(10)' & held=$!
 sleep 1
 check "the other account's socket on ::ffff:0.0.0.0 takes connections to 127.0.0.1" \
   python3 -I -c 'import socket; socket.create_connection(("127.0.0.1", 8730), timeout=2).close()'
