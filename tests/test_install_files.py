@@ -763,6 +763,35 @@ def soloist_shown(tmp):
           "Your browser recorded that it came from" in flat(r.stdout) and "Yes [No]" in r.stderr, r.stdout + r.stderr)
 
 
+def pairing(tmp):
+    """L9: the sweep's lock is root's alone, and the timer stays until the rules are out."""
+    h = Home(tmp, "pairing")
+    r = h.sh('added_rules=("from 192.0.2.0/24 to any port 5999 proto tcp"); cleanup_firewall; echo "left=${#added_rules[@]}"')
+    sudo = h.log("sudo.log")
+    check("cleanup_firewall: a sweep that fails leaves the timer armed, and says the rules may be open",
+          "systemctl stop" not in sudo and "may still be open" in r.stdout and "sudo bash -c" in sudo,
+          r.stdout + r.stderr + sudo)
+    if not shutil.which("unshare"):
+        print("skip the sweep's lock check: no unshare")
+        return
+    ufw = h.bin / "ufw"
+    ufw.write_text("#!/bin/sh\nexit 0\n")
+    ufw.chmod(0o755)
+    e = dict(os.environ, HOME=str(h.home), PATH=f"{h.bin}:{os.environ['PATH']}", OMAROCK_INSTALL_ANSWERS=str(h.answers),
+             TMPDIR=str(h.tmp))
+    script = (f'mount -t tmpfs tmpfs /run/lock || exit 9\nsource <(sed \'$d\' "{INSTALL}")\n'
+              'sweep_pairing_rules || exit 8\n'
+              'lock=$(readlink /proc/$$/fd/9); echo "lock=$lock"; stat -c "%a" "$(dirname "$lock")" "$lock"')
+    r = subprocess.run(["unshare", "-rm", "bash", "-c", script], env=e, cwd=ROOT, capture_output=True, text=True,
+                       timeout=60)
+    if r.returncode == 9:
+        print("skip the sweep's lock check: no mount namespace here")
+        return
+    modes = r.stdout.split("\n")[1:3]
+    check("sweep_pairing_rules: the lock is in a folder only root can open",
+          r.returncode == 0 and modes[:1] == ["700"], r.stdout + r.stderr)
+
+
 def main():
     text = INSTALL.read_text()
     found = set(re.findall(r"^([a-z_]+)\(\)", text, re.M))
@@ -781,6 +810,7 @@ def main():
         mpris_command_line(tmp)
         switched_on(tmp)
         soloist_shown(tmp)
+        pairing(tmp)
     print(f"{len(failures)} failure(s)")
     sys.exit(1 if failures else 0)
 

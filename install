@@ -1386,10 +1386,12 @@ pairing_marker=$state_dir/pairing-firewall
 # Run as root (sudo, and the timer): takes out every rule carrying the tag,
 # by what it is ("delete allow from NET to any port P proto X"), not by its
 # number, which changes as rules come and go; one at a time (flock), should
-# the timer and a run sweep at once. ufw lists added rules active or not.
-# Succeeds only when none is left.
+# the timer and a run sweep at once, the lock in a folder only root can open
+# (another account holding it would stop every sweep). ufw lists added rules
+# active or not. Succeeds only when none is left.
 sweep_pairing_rules() {
-  exec 9>/run/lock/omarock-pairing-firewall
+  mkdir -p -m 700 /run/lock/omarock && chmod 700 /run/lock/omarock || return 1
+  exec 9>/run/lock/omarock/pairing-firewall
   flock -w 30 9 || return 1
   ufw show added 2>/dev/null | sed -n "s/^ufw allow \(from .* proto [a-z]*\) comment 'omarock-pairing'\$/\1/p" \
     | while read -r rule; do ufw delete allow $rule >/dev/null; done
@@ -1422,8 +1424,13 @@ lan_networks() {
 }
 cleanup_firewall() {
   ((${#added_rules[@]})) || return 0
-  run sudo bash -c "$pairing_close" && rm -f "$pairing_marker"
-  sudo systemctl stop "$firewall_timer.timer" 2>/dev/null
+  # The timer stays armed until the rules are out.
+  if run sudo bash -c "$pairing_close"; then
+    rm -f "$pairing_marker"
+    sudo systemctl stop "$firewall_timer.timer" 2>/dev/null
+  else
+    bad "Soloist's pairing rules may still be open: they come out within 11 minutes of the pairing, or at the next ./install spotify"
+  fi
   added_rules=()
 }
 # When process PID started (clock ticks after boot, field 22 of its stat):
