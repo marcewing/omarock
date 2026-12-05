@@ -21,7 +21,11 @@ checks that:
 - with the bus stopped, the players wait silently, and go back to it when it
   starts again; with no bus at all, they wait silently, never falling back;
 - omarock-guard cuts links made by hand into a radio, from the bus, its
-  monitor or a player, and lets a recorder listen.
+  monitor or a player, and lets a recorder listen; a link it couldn't check
+  or cut at first is cut when tried again, and said to be only then; it
+  doesn't wait on a notification, nor take a node's name for an option;
+- the guard reads a long update of pw-dump's in one pass, and starts again on
+  one too big (a stand-in pw-dump, no PipeWire).
 """
 import json
 import os
@@ -176,6 +180,40 @@ def settle(seconds=2):
     time.sleep(seconds)
 
 
+def stubs(folder):
+    """What the guard runs, in folder (first on its PATH): PipeWire's own
+    pw-dump and pw-cli, unless a file beside them says to fail once (a check
+    that gets no answer in time; a cut refused), and a notify-send that only
+    writes down what it was given, and waits while notify-waits is there (as
+    notify-send does for an --action)."""
+    folder.mkdir()
+    real = {name: shutil.which(name) for name in ("pw-dump", "pw-cli")}
+    (folder / "pw-dump").write_text(
+        '#!/bin/bash\nhere=$(dirname "$0")\n'
+        'if [[ $* != *--monitor* && -e $here/dump-hangs ]]; then rm -f "$here/dump-hangs"; exec sleep 8; fi\n'
+        f'exec {real["pw-dump"]} "$@"\n')
+    (folder / "pw-cli").write_text(
+        '#!/bin/bash\nhere=$(dirname "$0")\n'
+        'if [[ $1 == destroy && -e $here/destroy-fails ]]; then rm -f "$here/destroy-fails"; echo refused >&2; exit 1; fi\n'
+        f'exec {real["pw-cli"]} "$@"\n')
+    (folder / "notify-send").write_text(
+        '#!/bin/bash\nhere=$(dirname "$0")\n'
+        'python3 -I -c \'import json, sys; print(json.dumps(sys.argv[1:]))\' "$@" >>"$here/notifications"\n'
+        'while [[ -e $here/notify-waits ]]; do sleep 0.2; done\n')
+    for f in folder.iterdir():
+        f.chmod(0o755)
+    return folder
+
+
+def notifications(folder):
+    try: return [json.loads(line) for line in (folder / "notifications").read_text().splitlines()]
+    except FileNotFoundError: return []
+
+
+def guard_log(graph, since=0):
+    return (graph.work / "guard.log").read_text()[since:]
+
+
 g = Graph(with_bus=True)
 try:
     nodes, _ = g.dump()
@@ -221,8 +259,10 @@ try:
           "the players can't be moved off the bus: " + ", ".join(f"{n} {g.linked_from(n)}" for n in PLAYERS))
 
     # The guard: links made by hand into the radio are cut; a recorder may listen.
+    stub = stubs(g.work / "stubs")
     g.procs.append(subprocess.Popen([sys.executable, "-I", str(HERE / "omarock-guard.py")],
-                                    env=dict(g.env, OMAROCK_GUARD_DEBUG=os.environ.get("OMAROCK_BUS_DEBUG", "")),
+                                    env=dict(g.env, OMAROCK_GUARD_DEBUG=os.environ.get("OMAROCK_BUS_DEBUG", ""),
+                                             PATH=f"{stub}:{g.env['PATH']}"),
                                     stdout=subprocess.DEVNULL, stderr=(g.work / "guard.log").open("w")))
     settle()
     g.procs.append(subprocess.Popen(["pw-record", "--target", "omarock", "-P", '{ stream.capture.sink = true node.name = "visualizer" }',
@@ -266,7 +306,7 @@ try:
     binaries = {((o.get("info") or {}).get("props") or {}).get("application.process.binary") for o in objs
                 if o.get("type") == "PipeWire:Interface:Client"}
     cut_lines = [l for l in (g.work / "guard.log").read_text()[log_before:].splitlines()
-                 if "cut link" in l and "spotify →" in l and RADIO in l]
+                 if l.startswith("omarock-guard: cut link") and "spotify →" in l and RADIO in l]
     check("soloist" in binaries and RADIO not in stray_into and len(cut_lines) >= 1,
           f"a Soloist aimed at the radio by mistake is cut off it: links {stray_into}, "
           f"programs seen {sorted(b for b in binaries if b)}, cuts {len(cut_lines)}")
@@ -275,6 +315,43 @@ try:
         print([((o.get("info") or {}).get("props") or {}) for o in objs if o.get("type") == "PipeWire:Interface:Node"
                and ((o.get("info") or {}).get("props") or {}).get("target.object") == RADIO])
     stray.terminate(); stray.wait(timeout=5)
+
+    # A cut that can't be made at once is tried again until it's made, and
+    # said to be made only then: the check before the cut gets no answer once
+    # (pw-dump past the guard's 5 s), then pw-cli refuses it once.
+    (stub / "dump-hangs").touch()
+    (stub / "destroy-fails").touch()
+    log_before, said_before = len(guard_log(g)), len(notifications(stub))
+    g.pw("pw-link", "omarock.output:output_FL", TUNNEL + ":playback_FL")
+    settle(12)
+    said = [a[a.index("--") + 1] if "--" in a else a[-2] for a in notifications(stub)[said_before:]]
+    lines = [l for l in guard_log(g, log_before).splitlines() if "cut link" in l and TUNNEL in l]
+    check(TUNNEL not in g.linked_from("omarock.output") and not (stub / "dump-hangs").exists()
+          and not (stub / "destroy-fails").exists() and len(lines) >= 2
+          and lines[0].startswith("omarock-guard: couldn't cut link") and lines[-1].startswith("omarock-guard: cut link")
+          and said == ["omarock couldn't cut an audio link", "omarock cut an audio link"],
+          f"a link it couldn't check, then couldn't cut, is cut when tried again, and said so only then: "
+          f"{g.linked_from('omarock.output')}, {lines}, {said}")
+
+    # A name that looks like an option goes to notify-send as text, after
+    # "--": as an --action, notify-send would wait until the notification
+    # closed. Nor does the guard wait for notify-send: a link made meanwhile is
+    # cut too.
+    (stub / "notify-waits").touch()
+    said_before = len(notifications(stub))
+    dashed = subprocess.Popen([str(fake), "--playback", "--target", RADIO, "-P", '{ node.name = "--action=a" }', str(g.silence)],
+                              env=g.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    g.procs.append(dashed)
+    settle(3)
+    g.pw("pw-link", "mpd.omarock:output_FL", RADIO + ":playback_FL")
+    settle(3)
+    said = notifications(stub)[said_before:]
+    (stub / "notify-waits").unlink()
+    check(any(a[:6] == ["-u", "critical", "-a", "omarock", "--", "omarock cut an audio link"]
+              and a[6].startswith("--action=a → ") for a in said) and RADIO not in g.linked_from("mpd.omarock"),
+          f"a node named like an option is notify-send's text, and the guard goes on meanwhile: {said}, "
+          f"mpd.omarock {g.linked_from('mpd.omarock')}")
+    dashed.terminate(); dashed.wait(timeout=5)
 
     g.remove(CARD)
     settle()
@@ -343,6 +420,53 @@ try:
           + ", ".join(f"{n} {g.linked_from(n)}" for n in PLAYERS))
 finally:
     g.close()
+
+# The guard reads each of pw-dump's updates in one pass, however long (a
+# desktop's whole graph comes at once as it starts), and starts again on one
+# too big to be a graph's. A stand-in pw-dump, no PipeWire: 20 MB in one
+# update, or 80 MB of one that never ends.
+FAKE_DUMP = r"""
+import json, os, sys, time
+if "--monitor" not in sys.argv:
+    sys.exit(1)
+if os.environ["FAKE_DUMP"] == "long":
+    items = [{"id": 2, "type": "PipeWire:Interface:Node", "info": {"props": {"node.name": "mpd.omarock"}}},
+             {"id": 3, "type": "PipeWire:Interface:Node", "info": {"props": {"node.name": "omarock"}}},
+             {"id": 4, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 2, "input-node-id": 3, "props": {}}}]
+    items += [{"id": i, "type": "PipeWire:Interface:Module", "info": {"props": {"module.name": "x" * 300}}} for i in range(10, 60000)]
+    sys.stdout.write(json.dumps(items, indent=2) + "\n")
+else:
+    sys.stdout.write("[\n")
+    line = '  {"id": 1, "type": "PipeWire:Interface:Module", "info": {"props": {"pad": "' + "x" * 900 + '"}}},\n'
+    for _ in range(80 * 1024):
+        sys.stdout.write(line)
+sys.stdout.flush()
+time.sleep(600)
+"""
+work = Path(tempfile.mkdtemp(prefix="omarock-guard-"))
+try:
+    (work / "bin").mkdir()
+    (work / "bin" / "pw-dump").write_text(f"#!{sys.executable} -I\n{FAKE_DUMP}")
+    (work / "bin" / "pw-dump").chmod(0o755)
+    for kind, seconds in (("long", 30), ("endless", 30)):
+        err = (work / f"{kind}.log").open("w+")
+        guard = subprocess.Popen([sys.executable, "-I", str(HERE / "omarock-guard.py")], stdout=subprocess.DEVNULL, stderr=err,
+                                 start_new_session=True,
+                                 env=dict(os.environ, HOME=str(work), PATH=f"{work / 'bin'}:{os.environ['PATH']}",
+                                          FAKE_DUMP=kind, OMAROCK_GUARD_DEBUG="1"))
+        start, done = time.monotonic(), False
+        while time.monotonic() - start < seconds and not done:
+            time.sleep(0.5)
+            said = (work / f"{kind}.log").read_text()
+            done = "link 4: mpd.omarock" in said if kind == "long" else (guard.poll() is not None and "starting again" in said)
+        took = time.monotonic() - start
+        try: os.killpg(guard.pid, 15)
+        except ProcessLookupError: pass
+        guard.wait(timeout=10)
+        check(done, f"the guard reads a 20 MB update in one pass ({took:.1f} s)" if kind == "long" else
+              f"and starts again on an update of over 64 MB ({took:.1f} s)")
+finally:
+    shutil.rmtree(work, ignore_errors=True)
 
 print(f"\n{len(failures)} failure(s)")
 sys.exit(1 if failures else 0)

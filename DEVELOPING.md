@@ -322,6 +322,8 @@ mpd with mpd's `null` output, or a private PipeWire.
     checked and installed from one open of it.
   - The audio guard holds the bus to the output `tools/install-audio` pinned
     (`~/.config/omarock/audio-output`), whatever the bus's own settings say.
+    A link it couldn't check or cut is tried again each second; a cut is
+    said to be made only once PipeWire shows it gone.
   - curl in the tools ignores `~/.curlrc` and proxy settings (`-q
     --noproxy '*'`), as the panel's does: requests carry tokens, and go to
     loopback or the Mac.
@@ -842,6 +844,9 @@ is installed by `./install spotify`. It ends with "0 failure(s)".
 - `pw-play` reports its own application name: match streams by `node.name`.
 - PipeWire reads `$HOME/.config/pipewire` even with `XDG_CONFIG_HOME` set, so a
   test PipeWire needs a HOME of its own.
+- `pw-dump ID` prints nothing for an id that isn't there, as it may when it
+  fails: the guard takes a link as gone only from a whole dump (the core in
+  it) without it.
 
 **Spotify's Soloist**
 - Soloist reports the account's playback wherever it plays: on another

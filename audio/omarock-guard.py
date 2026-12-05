@@ -17,16 +17,20 @@ cuts any that carry omarock's sound elsewhere:
 - from the bus's monitor: only into recorders (Stream/Input/Audio, such as a
   visualiser), never into another output.
 Recorders may listen anywhere. PipeWire reuses a removed link's number, so a
-link is cut only if it's still the one judged. Each cut is logged (the journal, as a user
-service) and shown as a desktop notification, at most once per ten minutes
-for the same source and output.
+link is cut only if it's still the one judged. A link it couldn't check or
+cut (PipeWire didn't answer, or refused) is tried again each second until
+it's gone. Each cut is logged (the journal, as a user service) and shown as
+a desktop notification, at most once per ten minutes for the same source and
+output; so is a cut that failed.
 
     omarock-guard.py            watch until stopped
     OMAROCK_GUARD_DEBUG=1 ...   also log every link it judges
 """
+import codecs
 import json
 import os
 import re
+import select
 import shutil
 import subprocess
 import sys
@@ -37,26 +41,56 @@ BUS_OUTPUT = "omarock.output"
 MPD = re.compile(r"^mpd[.].*$")
 NOTIFY_EVERY = 600  # seconds, for the same source and output
 PIN = os.path.expanduser("~/.config/omarock/audio-output")
+RETRY = 1.0  # seconds before a link not yet cut is tried again
+CONFIRM = 2.0  # seconds a cut sent may take to show in the graph
+MOST = 64 * 1024 * 1024  # characters of one pw-dump update: a desktop's whole graph is a few MB
 
 
 def pinned():
     """The output tools/install-audio pinned the bus to, from its record; None
-    for a bus installed before it kept one (then the bus's own word goes)."""
+    for a bus installed before it kept one (then the bus's own word goes). A
+    record it can't read matches no output."""
     try:
         with open(PIN) as f:
             return f.read().strip() or None
-    except OSError:
+    except FileNotFoundError:
         return None
+    except (OSError, ValueError):
+        return ""
 
 
 def log(message):
     print("omarock-guard: " + message, file=sys.stderr, flush=True)
 
 
-def notify(message):
+def plain(text, most=200):
+    """Text from PipeWire's clients, as a log line or a notification shows it:
+    no control characters, nothing that reorders text, and not too long."""
+    text = re.sub(r"[\x00-\x1f\x7f-\x9f​-‏‪-‮⁦-⁩]", "", str(text))
+    return text if len(text) <= most else text[:most] + "…"
+
+
+children = []  # notifications sent: (process, when)
+
+
+def notify(title, message):
+    """A desktop notification, not waited for: the guard goes on judging."""
     if shutil.which("notify-send"):
-        subprocess.run(["notify-send", "-u", "critical", "-a", "omarock", "omarock cut an audio link", message],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            children.append((subprocess.Popen(["notify-send", "-u", "critical", "-a", "omarock", "--", title, message],
+                                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                              stderr=subprocess.DEVNULL), time.monotonic()))
+        except OSError:
+            pass
+
+
+def reap():
+    """Notifications done are reaped; one still going after 30 s is stopped."""
+    for child, at in list(children):
+        if child.poll() is None and time.monotonic() - at > 30:
+            child.kill()
+        if child.poll() is not None:
+            children.remove((child, at))
 
 
 class Graph:
@@ -65,6 +99,8 @@ class Graph:
 
     def update(self, items):
         for item in items:
+            if not isinstance(item, dict) or "id" not in item:
+                continue
             if item.get("info") is None:
                 self.objects.pop(item["id"], None)
             else:
@@ -104,27 +140,78 @@ def allowed(source, sink, program="", pin=None):
 
 
 notified = {}
+cutting = {}  # object.serial -> (when, what, pair): cut, until the graph says it's gone
+failing = set()  # object.serials not cut yet, said once
 
 
 def still(link_id, serial):
     """Whether link_id is still the link with that object.serial: a link is cut
-    by its number, and PipeWire gives a removed link's number to a new one."""
+    by its number, and PipeWire gives a removed link's number to a new one.
+    None when PipeWire doesn't say: no answer, or not a whole one."""
     if not isinstance(serial, (int, str)):
         return True  # no serial to tell them apart (an older PipeWire)
     try:
-        found = json.loads(subprocess.run(["pw-dump", "--no-colors", str(link_id)], capture_output=True,
-                                          text=True, timeout=5).stdout or "[]")
-    except (subprocess.SubprocessError, ValueError):
-        return False
+        # The link alone, quickly. An id that isn't there prints nothing, and
+        # so might a pw-dump that couldn't ask: then the whole graph, which,
+        # if it's a whole answer, has the core in it.
+        found = dump(str(link_id))
+        if not any(o.get("id") == link_id for o in found):
+            found = dump()
+            if not any(o.get("type") == "PipeWire:Interface:Core" for o in found):
+                return None
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return None
     return any(o.get("id") == link_id and o.get("type") == "PipeWire:Interface:Link"
                and str(((o.get("info") or {}).get("props") or {}).get("object.serial")) == str(serial) for o in found)
 
 
+def dump(*args):
+    """pw-dump's objects (all, or the one id given): raises if it fails."""
+    found = json.loads(subprocess.run(["pw-dump", "--no-colors", *args], capture_output=True, text=True,
+                                      timeout=5, check=True).stdout or "[]")
+    if not isinstance(found, list):
+        raise ValueError("not a list")
+    return [o for o in found if isinstance(o, dict)]
+
+
+def say(pair, title, what):
+    """A desktop notification, at most once per ten minutes for the same pair
+    and title."""
+    key = (title,) + pair
+    if time.monotonic() - notified.get(key, -NOTIFY_EVERY) >= NOTIFY_EVERY:
+        notified[key] = time.monotonic()
+        notify(title, what)
+
+
+def was_cut(link_id, what, pair):
+    log(f"cut link {link_id}: {what}")
+    say(pair, "omarock cut an audio link", what)
+
+
+def not_cut(serial, link_id, what, pair, why):
+    if serial not in failing:
+        failing.add(serial)
+        log(f"couldn't cut link {link_id}: {what} ({why}); trying again")
+        say(pair, "omarock couldn't cut an audio link", what)
+
+
 def check(graph, cut):
-    """cut: the links already cut, by object.serial: PipeWire reuses a removed
-    object's id, so a new link can carry an id that was cut before."""
+    """cut: the links cut, by object.serial: PipeWire reuses a removed
+    object's id, so a new link can carry an id that was cut before. Returns
+    whether a link judged unsafe may still be there (one it couldn't check
+    or cut, or one whose cut the graph doesn't show yet): then it's judged
+    again in RETRY seconds."""
     pin = pinned()
-    for link in graph.links():
+    reap()
+    links = graph.links()
+    serials = {(link["info"].get("props") or {}).get("object.serial", ("id", link["id"])) for link in links}
+    for serial in [s for s in cutting if s not in serials]:
+        _, link_id, what, pair = cutting.pop(serial)
+        cut.add(serial)
+        failing.discard(serial)
+        was_cut(link_id, what, pair)
+    again = False
+    for link in links:
         info = link["info"]
         serial = (info.get("props") or {}).get("object.serial", ("id", link["id"]))
         source, sink = graph.node(info.get("output-node-id")), graph.node(info.get("input-node-id"))
@@ -132,44 +219,89 @@ def check(graph, cut):
             continue
         ok = allowed(source, sink, graph.binary(source), pin)
         if os.environ.get("OMAROCK_GUARD_DEBUG"):
-            log(f"link {link['id']}: {source.get('node.name')} [{graph.binary(source)}] → {sink.get('node.name')}: {ok}")
-        if not ok:
+            log(f"link {link['id']}: {plain(source.get('node.name'))} [{plain(graph.binary(source))}] → "
+                f"{plain(sink.get('node.name'))}: {ok}")
+        if ok:
+            failing.discard(serial)
+            continue
+        what = f"{plain(source.get('node.name'))} → {plain(sink.get('node.name'))} ({plain(sink.get('node.description', ''))})"
+        if source.get("node.name") == BUS_OUTPUT and pin is not None and source.get("target.object") != pin:
+            what += f": the bus's settings name {plain(source.get('target.object'))}, not {plain(pin)}, the output it was pinned to"
+        pair = (source.get("node.name"), sink.get("node.name"))
+        sent = cutting.get(serial)
+        if sent and time.monotonic() - sent[0] < CONFIRM:
+            again = True
+            continue
+        there = still(link["id"], serial)
+        if there is False:
+            # Gone: cut, or its number another link's now.
+            cutting.pop(serial, None)
             cut.add(serial)
-            what = f"{source.get('node.name')} → {sink.get('node.name')} ({sink.get('node.description', '')})"
-            if source.get("node.name") == BUS_OUTPUT and pin is not None and source.get("target.object") != pin:
-                what += f": the bus's settings name {source.get('target.object')}, not {pin}, the output it was pinned to"
-            if not still(link["id"], serial):
-                continue  # gone already, its number another link's now
-            result = subprocess.run(["pw-cli", "destroy", str(link["id"])], capture_output=True, text=True)
-            log(f"cut link {link['id']}: {what}" + ("" if result.returncode == 0 else f" (pw-cli: {result.stderr.strip()})"))
-            pair = (source.get("node.name"), sink.get("node.name"))
-            if time.monotonic() - notified.get(pair, -NOTIFY_EVERY) >= NOTIFY_EVERY:
-                notified[pair] = time.monotonic()
-                notify(what)
+            failing.discard(serial)
+            if sent:
+                was_cut(link["id"], what, pair)
+            continue
+        again = True
+        if there is None:
+            not_cut(serial, link["id"], what, pair, "PipeWire didn't say whether it's still there")
+            continue
+        try:
+            result = subprocess.run(["pw-cli", "destroy", str(link["id"])], capture_output=True, text=True, timeout=5)
+            error = "" if result.returncode == 0 else (result.stderr.strip() or f"pw-cli exited with {result.returncode}")
+        except (subprocess.SubprocessError, OSError) as e:
+            error = str(e) or type(e).__name__
+        if error:
+            cutting.pop(serial, None)
+            not_cut(serial, link["id"], what, pair, plain(error))
+        else:
+            cutting[serial] = (time.monotonic(), link["id"], what, pair)
+    return again
 
 
 def main():
     graph = Graph()
     cut = set()
-    monitor = subprocess.Popen(["pw-dump", "--monitor", "--no-colors"], stdout=subprocess.PIPE, text=True)
+    monitor = subprocess.Popen(["pw-dump", "--monitor", "--no-colors"], stdout=subprocess.PIPE)
+    fd = monitor.stdout.fileno()
+    text = codecs.getincrementaldecoder("utf-8")("replace")
     decoder = json.JSONDecoder()
-    buffer = ""
+    # Each update is a JSON array, its "]" alone on a line: what has come is
+    # read once one of those has, not again for each line on the way.
+    chunks, size, tail, again = [], 0, "", False
     log("watching")
-    for chunk in iter(lambda: monitor.stdout.readline(), ""):
-        buffer += chunk
-        while True:
-            text = buffer.lstrip()
-            if not text:
-                buffer = ""
-                break
+    while True:
+        if not select.select([fd], [], [], RETRY if again else None)[0]:
+            again = check(graph, cut)
+            continue
+        data = os.read(fd, 1 << 16)
+        if not data:
+            break
+        piece = text.decode(data)
+        chunks.append(piece)
+        size += len(piece)
+        if size > MOST:
+            log(f"pw-dump's update is over {MOST >> 20} MB: starting again")
+            monitor.kill()
+            sys.exit(1)
+        if "\n]" not in tail + piece:
+            tail = (tail + piece)[-1:]
+            continue
+        buffer, seen = "".join(chunks), 0
+        while (end := buffer.find("\n]", seen)) >= 0:
+            head, at, updates = buffer[:end + 2], 0, []
             try:
-                items, end = decoder.raw_decode(text)
+                while (at := json.decoder.WHITESPACE.match(head, at).end()) < len(head):
+                    items, at = decoder.raw_decode(head, at)
+                    updates.append(items)
             except ValueError:
-                break  # an array still arriving
-            buffer = text[end:]
-            if isinstance(items, list):
-                graph.update(items)
-                check(graph, cut)
+                seen = end + 2  # not an update's end after all
+                continue
+            buffer, seen = buffer[end + 2:], 0
+            for items in updates:
+                if isinstance(items, list):
+                    graph.update(items)
+                    again = check(graph, cut)
+        chunks, size, tail = [buffer], len(buffer), buffer[-1:]
     sys.exit(monitor.wait() or 1)
 
 
