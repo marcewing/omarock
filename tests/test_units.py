@@ -16,7 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 UNITS = ["spotify/omarock-soloist.service", "spotify/omarock-spotify.service", "sxm/omarock-sxm.service",
-         "audio/omarock-bus.service", "audio/omarock-guard.service"]
+         "radio/omarock-radio.service", "audio/omarock-bus.service", "audio/omarock-guard.service"]
 failures = []
 
 
@@ -52,6 +52,11 @@ def main():
         check(f"{name}: restarts back off (RestartSteps, RestartMaxDelaySec)",
               steps is not None and steps.isdigit() and int(steps) > 0 and first and most and most > first,
               f"RestartSec={s.get('RestartSec')} RestartSteps={steps} RestartMaxDelaySec={s.get('RestartMaxDelaySec')}")
+        # Python runs isolated (-I): no PYTHON* variables from the session, no
+        # user site-packages, nothing from the folder it runs in.
+        command = s.get("ExecStart", "").split()
+        if command and re.search(r"/python3?$", command[0]):
+            check(f"{name}: Python runs isolated (-I)", len(command) > 1 and command[1] == "-I", s.get("ExecStart"))
         if name.endswith("omarock-guard.service"):
             check(f"{name}: never more than 10 s away", most is not None and most <= 10, s.get("RestartMaxDelaySec"))
     if shutil.which("systemd-analyze"):

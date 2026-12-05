@@ -6,7 +6,10 @@
 Description=omarock SiriusXM: live channels as streams for mpd (127.0.0.1:8720)
 
 [Service]
-ExecStart=%h/.local/share/omarock/sxm-venv/bin/python %h/.local/share/omarock/sxm/omarock-sxm.py
+# Isolated (-I), as omarock's other Python services: no PYTHON* variables
+# from the session, no user site-packages, nothing from the folder it runs
+# in; only the venv's own packages, from the hashes install-sxm checked.
+ExecStart=%h/.local/share/omarock/sxm-venv/bin/python -I %h/.local/share/omarock/sxm/omarock-sxm.py
 Restart=on-failure
 RestartSec=5
 # One that keeps failing (its port held, a venv a Python upgrade broke) is
