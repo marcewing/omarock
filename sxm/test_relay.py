@@ -67,9 +67,8 @@ async def web_pages():
     from aiohttp import web
     runner = web.AppRunner(sxm.routes(SimpleNamespace()))
     await runner.setup()
-    site = web.TCPSite(runner, "127.0.0.1", 0)
-    await site.start()
-    sxm.PORT = site._server.sockets[0].getsockname()[1]
+    listening = await sxm.listen(runner, "127.0.0.1", 0)
+    sxm.PORT = listening.sockets[0].getsockname()[1]
     base = f"http://127.0.0.1:{sxm.PORT}"
     try:
         async with aiohttp.ClientSession() as http:
@@ -93,12 +92,31 @@ async def web_pages():
                     assert reply.status == 403 and "Only the account running omarock-sxm" in await reply.text(), \
                         "another account's request is refused"
                 assert await status("/stream") == 403, "and its stream (mpd's would be this account's)"
+                # Connections that send nothing: answered and closed as
+                # they're accepted, none of them handed to aiohttp.
+                handed = len(runner.server.connections)
+                pairs = [await asyncio.open_connection("127.0.0.1", sxm.PORT) for _ in range(50)]
+                replies = [await asyncio.wait_for(reader.read(200), 2) for reader, _ in pairs]
+                for _, writer in pairs: writer.close()
+                assert all(r.startswith(b"HTTP/1.1 403") for r in replies), "another account's idle connections are answered 403"
+                assert len(runner.server.connections) == handed, "and none is handed to aiohttp"
             finally:
                 sxm.ME = me
             assert await status("/v1/nosuch", omarock) == 404, "this account's gets past it again"
+            # Only so many at once (this account's, sending nothing).
+            most = sxm.MAX_CONNECTIONS
+            sxm.MAX_CONNECTIONS = sxm.OnlyOurs.open + 3
+            try:
+                pairs = [await asyncio.open_connection("127.0.0.1", sxm.PORT) for _ in range(4)]
+                fourth = await asyncio.wait_for(pairs[3][0].read(200), 2)
+                for _, writer in pairs: writer.close()
+            finally:
+                sxm.MAX_CONNECTIONS = most
+            assert fourth.startswith(b"HTTP/1.1 503"), "past MAX_CONNECTIONS, the next is answered 503"
     finally:
+        listening.close()
         await runner.cleanup()
-    print("ok: only omarock's own requests, from this account")
+    print("ok: only omarock's own requests, from this account, and only so many connections")
     await forwarded()
 
 

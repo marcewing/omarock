@@ -236,12 +236,21 @@ mpd with mpd's `null` output, or a private PipeWire.
   yours; and Apple Music switched off while it plays leaves its stream first,
   as a switch to local music does (`--only apple-network`).
 - **Your account's alone.** Every account on the machine can reach 127.0.0.1,
-  so omarock-spotify (8730) and omarock-sxm (8720) look up who owns the other
-  end of each connection in the kernel's socket table (`/proc/net/tcp`, `tcp6`:
-  the far end's line, local and remote addresses swapped, and its uid) and
-  refuse any account but their own, before reading the request; a far end
-  that has already closed (listed with no inode, or as uid 0 in TIME_WAIT: no
-  owner left to check) is refused too, and logged as such. The `X-Omarock: 1` header
+  so omarock-spotify (8730), omarock-sxm (8720) and omarock-radio (8740) look
+  up who owns the other end of each connection in the kernel's socket table
+  (`/proc/net/tcp`, `tcp6`: the far end's line, local and remote addresses
+  swapped, and its uid) and refuse any account but their own as the
+  connection is accepted, before a thread is started for it or a byte of it
+  read (socketserver's `verify_request`; omarock-sxm wraps aiohttp's protocol
+  in `OnlyOurs`): answered 403 and closed at once, so another account opening
+  more connections than a service may hold open, and sending nothing, keeps
+  none of them; a far end that has already closed (listed with no inode, or
+  as uid 0 in TIME_WAIT: no owner left to check) is refused too, and logged as
+  such, at most once a minute. This account's connections are capped too
+  (`MAX_CONNECTIONS`), and have 10 s to send their request (`HEAD_WITHIN`):
+  aiohttp keeps a connection that sends nothing open with no deadline, and
+  socketserver's handlers have none. `vm-checks` opens 1,100 from a second
+  account. The `X-Omarock: 1` header
   and the Host check are for web pages, which run as you. Soloist's control
   port (8731) has no sign-in, and its Connect discovery (every interface)
   takes a sign-in from whoever pairs, so the shim does the same in Soloist's
@@ -402,7 +411,11 @@ mpd with mpd's `null` output, or a private PipeWire.
   a port another account holds. Stations queued or kept as favorites before
   it move to it once, by one panel (`RadioClient.moveToRelay`, Keeper.js's
   "radio-relay"); one mpd plays from before is stopped and tuned again
-  through it. `radio/test_relay.py` runs it against stand-in stations;
+  through it. omarock-radio starts before mpd at login (`Before=`), as mpd
+  plays the station it was playing as it starts, before any panel has
+  looked at the port. What's left: a station queued before the relay that
+  mpd plays as the panel moves the rest connects to it straight once more,
+  until the panel tunes it again. `radio/test_relay.py` runs it against stand-in stations;
   `--only radio-relay` and the listeners scenario check the panel. The
   harness runs the real one on a scratch port (`radioRelay`, file only).
 - **The bridge's token, for its bridge alone.** Any machine on the network
@@ -415,7 +428,11 @@ mpd with mpd's `null` output, or a private PipeWire.
   send it nowhere else; another address, even the same Mac's by another name,
   pairs first. The settings say "Paired" only once the bridge has taken the
   token on a request that needs one. `tests/test_bridge_token.py`, and the
-  apple-network scenario.
+  apple-network scenario. What's left: whatever answers for the very address
+  it was paired at (an mDNS answer for the Mac's .local name while the Mac is
+  away, a device given the Mac's old address) still gets it, as it would read
+  the plain HTTP between them; only the bridge proving it holds the token
+  before it's sent would close that.
 - **The Mac's .local name, checked.** Any account here can publish a .local
   name through avahi while the Mac is away, and would then get what's sent
   to it: the bridge's token, a pairing code, the stream's secret.

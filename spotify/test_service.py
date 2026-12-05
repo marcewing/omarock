@@ -363,7 +363,7 @@ def sign_out_begun():
             go_on.wait(10)
         return {"access_token": "a", "refresh_token": "r", "expires_in": 3600}
     web.token_request = token_request
-    server = service.ThreadingHTTPServer(("127.0.0.1", 0), service.Handler)
+    server = service.Server(("127.0.0.1", 0), service.Handler)
     port = server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
@@ -479,7 +479,7 @@ def queue_jump():
 def web_pages():
     """A web page can't drive the service: the real handler, on a spare port."""
     import http.client
-    server = service.ThreadingHTTPServer(("127.0.0.1", 0), service.Handler)
+    server = service.Server(("127.0.0.1", 0), service.Handler)
     port = server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
@@ -576,7 +576,7 @@ def other_accounts():
     queued.close()
     listener.close()
 
-    server = service.ThreadingHTTPServer(("127.0.0.1", 0), service.Handler)
+    server = service.Server(("127.0.0.1", 0), service.Handler)
     port = server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
@@ -593,10 +593,64 @@ def other_accounts():
         code, text = ask()
         check("another account's is refused, before its request is read",
               code == 403 and "Only the account running omarock-spotify" in text, f"{code} {text}")
+        # Another account's connections that send nothing: answered and closed
+        # as they're accepted, with no thread started for them.
+        threads = threading.active_count()
+        socks, replies = [], []
+        try:
+            for _ in range(50): socks.append(socket.create_connection(("127.0.0.1", port), timeout=1))
+        except OSError:
+            pass
+        for s in socks:
+            try:
+                replies.append(s.recv(200))
+            except OSError:
+                replies.append(None)
+        grew = threading.active_count() - threads
+        for s in socks: s.close()
+        check("another account's connections that send nothing are answered 403 and closed at once, with no thread",
+              len(replies) == 50 and all(r and r.startswith(b"HTTP/1.1 403") for r in replies) and grew <= 0, (len(replies), grew))
     finally:
         service.ME = me
         server.shutdown()
         server.server_close()
+
+    # This account's connection that sends nothing is closed past its
+    # deadline; and there are only so many at once.
+    default = service.Handler.timeout
+    service.Handler.timeout = 0.5
+    server = service.Server(("127.0.0.1", 0), service.Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        s = socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=3)
+        start = time.monotonic()
+        try:
+            closed = s.recv(200) == b""
+        except OSError:
+            closed = False
+        took = time.monotonic() - start
+        s.close()
+    finally:
+        service.Handler.timeout = default
+        server.shutdown()
+        server.server_close()
+    check(f"this account's connection that sends nothing is closed past its deadline ({default} s by default; {took:.1f} s here)",
+          default is not None and default <= 15 and closed and took < 2.5)
+    most = getattr(service, "MAX_CONNECTIONS", None)
+    service.MAX_CONNECTIONS = 3
+    server = service.Server(("127.0.0.1", 0), service.Handler)
+    service.MAX_CONNECTIONS = most
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    socks = [socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=3) for _ in range(4)]
+    time.sleep(0.3)
+    try:
+        fourth = socks[3].recv(200)
+    except OSError:
+        fourth = b""
+    for s in socks: s.close()
+    server.shutdown()
+    server.server_close()
+    check("past MAX_CONNECTIONS at once, the next is answered 503 and closed", fourth.startswith(b"HTTP/1.1 503"), fourth)
 
 
 def dropped():
@@ -632,7 +686,7 @@ def dropped():
     api = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Api)
     threading.Thread(target=api.serve_forever, daemon=True).start()
     real_api, web.API = web.API, f"http://127.0.0.1:{api.server_address[1]}"
-    ours = service.ThreadingHTTPServer(("127.0.0.1", 0), service.Handler)
+    ours = service.Server(("127.0.0.1", 0), service.Handler)
     threading.Thread(target=ours.serve_forever, daemon=True).start()
 
     def fails(method):
@@ -707,7 +761,7 @@ def limited():
     api = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Api)
     threading.Thread(target=api.serve_forever, daemon=True).start()
     real_api, web.API = web.API, f"http://127.0.0.1:{api.server_address[1]}"
-    ours = service.ThreadingHTTPServer(("127.0.0.1", 0), service.Handler)
+    ours = service.Server(("127.0.0.1", 0), service.Handler)
     threading.Thread(target=ours.serve_forever, daemon=True).start()
 
     def fails(method):
@@ -971,7 +1025,7 @@ def bounded():
         check("a page at a time without end stops after as many pages as the most takes",
               len(saved) <= 11 and seen.count("/me/albums") <= 11, f"{len(saved)} items, {seen.count('/me/albums')} pages")
 
-        ours = service.ThreadingHTTPServer(("127.0.0.1", 0), service.Handler)
+        ours = service.Server(("127.0.0.1", 0), service.Handler)
         threading.Thread(target=ours.serve_forever, daemon=True).start()
         service.WEB, saved_web = pages, service.WEB
         service.ANSWER_MAX = 10000

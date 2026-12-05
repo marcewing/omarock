@@ -192,7 +192,8 @@ By hand, run the tools from your omarock clone: the plugin's folder,
 
   `tools/omarock-doctor` checks both.
 - omarock-spotify listens on 127.0.0.1 only, and checks each connection's other
-  end the same way: another account's programs are refused. Of yours, it
+  end the same way: another account's programs are refused as they connect,
+  before anything they send is read, however many connections they open. Of yours, it
   answers only omarock's own requests (`X-Omarock: 1`), so a web page you visit
   can't drive it.
 - Soloist's Connect discovery listens on every interface (mDNS, and a random TCP

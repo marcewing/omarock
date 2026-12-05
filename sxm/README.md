@@ -4,8 +4,9 @@ omarock-sxm is a small service on your machine. It signs in to your SiriusXM
 account and serves each **live channel** as one continuous stream, which mpd
 plays like an internet radio station. It plays nothing itself, so the sound
 goes wherever mpd's goes. It listens on 127.0.0.1:8720 only, and answers only
-your account's programs (another account on the machine is refused: the
-kernel's socket table says who's at the other end of each connection). Its API
+your account's programs (another account on the machine is refused as it
+connects, however many connections it opens: the kernel's socket table says
+who's at the other end of each one). Its API
 answers only omarock's own requests, never a web page's. The streams and cover
 art answer any of your programs by address, a browser tab included (mpd and
 the panel's images can't send omarock's header), so a page you open could play

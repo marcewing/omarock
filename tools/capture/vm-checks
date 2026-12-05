@@ -4,7 +4,9 @@
 #   - another account on the machine can't use omarock's services:
 #     omarock-spotify, omarock-sxm, omarock-radio and Soloist's control port and discovery
 #     port turn its connections away, and take this account's (and the
-#     discovery port another machine's);
+#     discovery port another machine's), and those services answer and close
+#     its connections that send nothing as they're accepted, more of them
+#     than a service may hold open, and serve this account meanwhile;
 #   - a new Soloist build is taken, or turned down, as it should be: one put in
 #     by hand isn't started until it's checked, one that can't work with
 #     omarock's shim is turned down by reading it or by running it (and the
@@ -120,6 +122,39 @@ check "omarock-radio answers this account ($mine) and refuses another's ($theirs
 station=$(printf '%s' "http://127.0.0.1:22/" | base64 -w0 | tr '+/' '-_' | tr -d '=')
 mine=$(curl -s -o /dev/null -w '%{http_code}' -m 10 "http://127.0.0.1:8740/s/$station")
 check "omarock-radio refuses a station on this machine ($mine)" [ "$mine" = 403 ]
+
+echo "== another account's connections that send nothing"
+# More than a user service's 1,024 file descriptors: each has to be answered
+# and closed as it's accepted, and this account served meanwhile.
+flood() {  # PORT: prints how many it opened, and how many were answered
+  as_other python3 -I -c '
+import resource, socket, sys, time
+soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+resource.setrlimit(resource.RLIMIT_NOFILE, (min(hard, 4096), hard))
+socks = []
+for _ in range(1100):
+    try: socks.append(socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=2))
+    except OSError: break
+time.sleep(6)
+answered = 0
+for s in socks:
+    s.setblocking(False)
+    try:
+        if s.recv(200).startswith(b"HTTP/1."): answered += 1
+    except OSError: pass
+print(len(socks), answered)' "$1"
+}
+for svc in "omarock-radio 8740 /health" "omarock-sxm 8720 /v1/health" "omarock-spotify 8730 /v1/health"; do
+  read -r name port path <<<"$svc"
+  flood "$port" >"$work/flood-$name" 2>&1 &
+  pid=$!
+  sleep 4
+  mine=$(curl -s -o /dev/null -w '%{http_code}' -m 5 -H 'X-Omarock: 1' "http://127.0.0.1:$port$path")
+  wait "$pid"
+  read -r opened answered <"$work/flood-$name" || true
+  check "$name: another account's ${opened:-0} connections that send nothing are each answered and closed (${answered:-0}), and this account is served meanwhile ($mine)" \
+    [ "${opened:-0}" -ge 1000 -a "${answered:-0}" = "${opened:-0}" -a "$mine" != 000 -a "$mine" != 403 -a "$mine" != 503 ]
+done
 
 echo "== another account holding the ports omarock connects to"
 squat() { as_other python3 -I -c 'import socket, sys, time; s = socket.create_server(("127.0.0.1", int(sys.argv[1]))); time.sleep(float(sys.argv[2]))' "$@"; }

@@ -185,6 +185,62 @@ def main():
     status, hs, body = get("/elsewhere")
     check("anything else is a 404", status == 404)
 
+    # Connections that send nothing (radio.Server.verify_request, Relay.timeout,
+    # MAX_CONNECTIONS): another account's are answered and closed as they're
+    # accepted, with no thread started; this account's are closed past the
+    # deadline; and there are only so many at once.
+    def idle(count):
+        socks = []
+        try:
+            for _ in range(count): socks.append(socket.create_connection(("127.0.0.1", radio.PORT), timeout=1))
+        except OSError:
+            pass
+        return socks
+
+    def answered(sock):
+        try:
+            return sock.recv(200)
+        except OSError:
+            return None
+
+    real_me = radio.ME
+    threads = threading.active_count()
+    radio.ME = real_me + 4242  # as if every connection were another account's
+    socks = []
+    try:
+        socks = idle(50)
+        replies = [answered(s) for s in socks]
+        grew = threading.active_count() - threads
+    finally:
+        radio.ME = real_me
+        for s in socks: s.close()
+    check("another account's connections that send nothing are answered 403 and closed at once, with no thread (%d more)" % grew,
+          len(replies) == 50 and all(r and r.startswith(b"HTTP/1.0 403") for r in replies) and grew <= 0)
+
+    default = radio.Relay.timeout
+    radio.Relay.timeout = 0.5
+    try:
+        s = socket.create_connection(("127.0.0.1", radio.PORT), timeout=3)
+        start = time.monotonic()
+        closed = answered(s) == b""
+        took = time.monotonic() - start
+        s.close()
+    finally:
+        radio.Relay.timeout = getattr(radio, "HEAD_WITHIN", None)
+    check("this account's connection that sends nothing is closed past its deadline (%s s by default; %.1f s here)" % (default, took),
+          default is not None and default <= 15 and closed and took < 2.5)
+
+    radio.MAX_CONNECTIONS = 3
+    small = radio.Server(("127.0.0.1", 0))
+    radio.MAX_CONNECTIONS = 32
+    threading.Thread(target=small.serve_forever, daemon=True).start()
+    socks = [socket.create_connection(("127.0.0.1", small.server_address[1]), timeout=3) for _ in range(4)]
+    time.sleep(0.3)
+    fourth = answered(socks[3])
+    check("past MAX_CONNECTIONS at once, the next is answered 503 and closed", bool(fourth) and fourth.startswith(b"HTTP/1.0 503"))
+    for s in socks: s.close()
+    small.shutdown()
+
     relay.shutdown()
     print("%d failure(s)" % failures)
     sys.exit(1 if failures else 0)

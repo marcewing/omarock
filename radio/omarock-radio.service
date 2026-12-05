@@ -3,6 +3,9 @@
 # Installed by tools/install-radio from a commit, into ~/.local/share/omarock/radio/.
 [Unit]
 Description=omarock radio: stations for mpd, public servers only (127.0.0.1:8740)
+# Before mpd, at login: mpd plays the station it was playing as it starts, and
+# the relay should hold its port by then, not another account.
+Before=mpd.service
 
 [Service]
 ExecStart=/usr/bin/python3 -I %h/.local/share/omarock/radio/omarock-radio.py

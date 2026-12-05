@@ -48,7 +48,7 @@ import threading
 import time
 import urllib.parse
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("OMAROCK_RADIO_PORT") or 8740)
 ME = os.getuid()
@@ -60,6 +60,12 @@ READ_IDLE = 30.0
 MAX_HEAD = 64 * 1024
 MAX_URL = 4096
 MAX_STREAMS = 8
+# Connections at once, streams and the rest: all this account's (another's
+# is closed as it's accepted, Server.verify_request). Each has HEAD_WITHIN to
+# send its request, line and headers; its stream then waits for mpd as long as
+# READ_IDLE, so mpd paused on it for longer ends it (and mpd connects again).
+MAX_CONNECTIONS = 32
+HEAD_WITHIN = 10.0
 CHUNK = 16384
 # How much of the stream is looked at for a playlist, at most, and for how long.
 SNIFF = 64
@@ -197,6 +203,8 @@ class Relay(BaseHTTPRequestHandler):
     server_version = "omarock-radio/" + VERSION
     sys_version = ""
     protocol_version = "HTTP/1.0"
+    # The request has this long (the socket's timeout, set as it's handled).
+    timeout = HEAD_WITHIN
 
     def log_message(self, *args): pass
 
@@ -212,15 +220,8 @@ class Relay(BaseHTTPRequestHandler):
             pass
 
     def from_here(self):
-        """Why the request is refused, or None: this account's, for this address, and no web page's."""
-        try:
-            owners = art.owners(self.client_address[:2], self.connection.getsockname()[:2])
-        except (OSError, ValueError):
-            owners = []
-        if not owners or any(uid != ME for uid in owners):
-            log.warning("refused a connection from %s", "another account (uid %s)" % owners[0] if owners
-                        else "a socket that closed before its owner could be checked")
-            return "Only the account running omarock-radio can use it."
+        """Why the request is refused, or None: for this address, and no web page's (another
+        account's never gets here: Server.verify_request)."""
         if self.headers.get("Host", "") not in ("%s:%d" % (HOST, PORT), "localhost:%d" % PORT):
             return "Not this address."
         if self.headers.get("Origin") is not None or any(k.lower().startswith("sec-fetch-") for k in self.headers.keys()):
@@ -274,6 +275,8 @@ class Relay(BaseHTTPRequestHandler):
                 if playlist(header(headers, "content-type"), rest):
                     log.warning("refused a station at %s: a playlist", clean(host, 200))
                     return self.refuse(403, "a playlist, not a stream")
+            # mpd now reads the stream for as long as it plays.
+            self.connection.settimeout(READ_IDLE)
             self.send_response_only(status, clean(reason, 100) or None)
             for name, value in headers:
                 low = name.lower()
@@ -294,13 +297,71 @@ class Relay(BaseHTTPRequestHandler):
             sock.close()
 
 
+def canned(code, why):
+    body = json.dumps({"error": why}).encode()
+    return (b"HTTP/1.0 %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n"
+            % (code.encode(), len(body)) + body)
+
+
+REFUSED = canned("403 Forbidden", "Only the account running omarock-radio can use it.")
+BUSY = canned("503 Service Unavailable", "Too many connections at once.")
+
+
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 64
 
     def __init__(self, address):
         super().__init__(address, Relay)
         self.streams = threading.BoundedSemaphore(MAX_STREAMS)
+        self.connections = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        self.refused, self.refused_logged = 0, 0.0
+
+    # Who's connecting is looked at as the connection is accepted, before a
+    # thread is started for it or a byte of it is read (socketserver asks this
+    # first): another account's is answered 403 and closed at once, so however
+    # many it opens, none is kept, and nothing it sends is parsed.
+    def verify_request(self, request, client_address):
+        try:
+            owners = art.owners(client_address[:2], request.getsockname()[:2])
+        except (OSError, ValueError):
+            owners = []
+        if owners and all(uid == ME for uid in owners):
+            return True
+        self.refused += 1
+        if time.monotonic() - self.refused_logged > 60:
+            log.warning("refused a connection from %s%s",
+                        "another account (uid %s)" % owners[0] if owners else "a socket that closed before its owner could be checked",
+                        " (%d in the last minute)" % self.refused if self.refused > 1 else "")
+            self.refused, self.refused_logged = 0, time.monotonic()
+        answer(request, REFUSED)
+        return False
+
+    def process_request(self, request, client_address):
+        if not self.connections.acquire(blocking=False):
+            answer(request, BUSY)
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.connections.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.connections.release()
+
+
+def answer(request, reply):
+    """A short reply to a new connection, never waiting on it (its buffer is empty)."""
+    try:
+        request.send(reply, socket.MSG_DONTWAIT)
+    except OSError:
+        pass
 
 
 def main():

@@ -47,7 +47,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import soloist_ws  # noqa: E402
 import spotify_web  # noqa: E402
 
-VERSION = "0.3.9"
+VERSION = "0.3.10"
 SOLOIST_PORT = 8731
 SOLOIST_DATA = Path.home() / ".local/share/omarock-soloist"
 # omarock's sound output (audio/, ./install sound): Soloist plays into it
@@ -886,20 +886,72 @@ def from_another_account(sock):
     return "Only the account running omarock-spotify can use it."
 
 
-class Handler(BaseHTTPRequestHandler):
-    def log_message(self, *args): pass
+# Connections at once, all this account's (another's is closed as it's
+# accepted: Server.verify_request); each has HEAD_WITHIN to send its request,
+# and the socket's timeout bounds each read and write after that.
+MAX_CONNECTIONS = 64
+HEAD_WITHIN = 10.0
 
-    # Another account's connection gets this, before anything it sent is read.
-    def handle(self):
-        why = from_another_account(self.connection)
+
+def canned(code, why):
+    body = json.dumps({"error": why}).encode()
+    return (b"HTTP/1.1 %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n"
+            % (code.encode(), len(body)) + body)
+
+
+BUSY = canned("503 Service Unavailable", "Too many connections at once.")
+
+
+def answer(request, reply):
+    """A short reply to a new connection, never waiting on it (its buffer is empty)."""
+    try:
+        request.send(reply, socket.MSG_DONTWAIT)
+    except OSError:
+        pass
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 64
+
+    def __init__(self, address, handler):
+        super().__init__(address, handler)
+        self.connections = threading.BoundedSemaphore(MAX_CONNECTIONS)
+
+    # Who's connecting is looked at as the connection is accepted, before a
+    # thread is started for it or a byte of it is read (socketserver asks this
+    # first): another account's is answered 403 and closed at once, so however
+    # many it opens, none is kept.
+    def verify_request(self, request, client_address):
+        why = from_another_account(request)
         if why is None:
-            return super().handle()
-        body = json.dumps({"error": why}).encode()
+            return True
+        answer(request, canned("403 Forbidden", why))
+        return False
+
+    def process_request(self, request, client_address):
+        if not self.connections.acquire(blocking=False):
+            answer(request, BUSY)
+            self.shutdown_request(request)
+            return
         try:
-            self.wfile.write(b"HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\n"
-                             b"Content-Length: %d\r\nConnection: close\r\n\r\n" % len(body) + body)
-        except OSError:
-            pass
+            super().process_request(request, client_address)
+        except BaseException:
+            self.connections.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.connections.release()
+
+
+class Handler(BaseHTTPRequestHandler):
+    # The request has this long (the socket's timeout, set as it's handled).
+    timeout = HEAD_WITHIN
+
+    def log_message(self, *args): pass
 
     def reply(self, code, data, kind="application/json"):
         body = data if isinstance(data, bytes) else json.dumps(data).encode()
@@ -917,7 +969,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self): self.handle_any("POST")
 
     # Only omarock's own clients, never a web page (another account's are
-    # refused in handle()). A page can't send a
+    # refused as they're accepted). A page can't send a
     # header of its own here without asking first (CORS), which this never
     # allows, and a page that points a name of its own at 127.0.0.1 (DNS
     # rebinding) arrives with that name as its Host. The sign-in comes back
@@ -1238,8 +1290,7 @@ def main():
         spotify_mpris.start(SOLOIST, log)
     except Exception as e:  # noqa: BLE001 (the API works without the media keys)
         log(f"no MPRIS, so no media keys: {e}")
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    server.daemon_threads = True
+    server = Server(("127.0.0.1", port), Handler)
     log(f"listening on 127.0.0.1:{port}")
     server.serve_forever()
 

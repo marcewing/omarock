@@ -31,7 +31,7 @@ from aiosxm import SxmClient
 from aiosxm.models import build_image_url
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
-VERSION = "0.1.5"
+VERSION = "0.1.6"
 HOST, PORT = "127.0.0.1", int(os.environ.get("OMAROCK_SXM_PORT", "8720"))
 CONFIG = Path(os.environ.get("OMAROCK_SXM_CONFIG", Path.home() / ".config/omarock/siriusxm.json"))
 BITRATE = "256k"
@@ -441,6 +441,64 @@ def from_another_account(transport):
     return "Only the account running omarock-sxm can use it."
 
 
+# Connections at once, all this account's: another account's is closed as
+# it's accepted (OnlyOurs), before aiohttp reads a byte of it. aiohttp keeps a
+# connection that sends nothing open with no deadline of its own, so another
+# account could otherwise hold every file descriptor omarock-sxm may open.
+MAX_CONNECTIONS = 64
+
+
+def canned(code, why):
+    body = json.dumps({"error": why}).encode()
+    return (b"HTTP/1.1 %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n"
+            % (code.encode(), len(body)) + body)
+
+
+class OnlyOurs(asyncio.Protocol):
+    """aiohttp's protocol for a connection, made only once the connection is
+    found to be this account's (from_another_account), while fewer than
+    MAX_CONNECTIONS are open; another account's is answered 403 and closed as
+    it's accepted, with nothing of it read or kept."""
+    open = 0
+
+    def __init__(self, make):
+        self.make, self.inner = make, None
+
+    def connection_made(self, transport):
+        why, code = from_another_account(transport), "403 Forbidden"
+        if why is None and OnlyOurs.open >= MAX_CONNECTIONS:
+            why, code = "Too many connections at once.", "503 Service Unavailable"
+        if why:
+            transport.write(canned(code, why))
+            transport.close()
+            return
+        OnlyOurs.open += 1
+        self.inner = self.make()
+        self.inner.connection_made(transport)
+
+    def data_received(self, data):
+        if self.inner: self.inner.data_received(data)
+
+    def eof_received(self):
+        return self.inner.eof_received() if self.inner else None
+
+    def connection_lost(self, exc):
+        if self.inner:
+            OnlyOurs.open -= 1
+            self.inner.connection_lost(exc)
+
+    def pause_writing(self):
+        if self.inner: self.inner.pause_writing()
+
+    def resume_writing(self):
+        if self.inner: self.inner.resume_writing()
+
+
+async def listen(runner, host, port):
+    """The app's runner (set up) on HOST:PORT, each connection through OnlyOurs."""
+    return await asyncio.get_running_loop().create_server(lambda: OnlyOurs(runner.server), host, port, reuse_address=True)
+
+
 def routes(service):
     # Only this account's programs (from_another_account), and of those only
     # omarock's own clients, never a web page: /v1 wants a header a page
@@ -600,7 +658,7 @@ async def main():
     app = routes(service)
     runner = web.AppRunner(app)
     await runner.setup()
-    await web.TCPSite(runner, HOST, PORT).start()
+    listening = await listen(runner, HOST, PORT)
     log.info("omarock-sxm %s on http://%s:%d", VERSION, HOST, PORT)
     poller = asyncio.create_task(service.poll_now_playing())
     warming = asyncio.create_task(service.warm())
@@ -612,6 +670,7 @@ async def main():
         if service._client:
             await service._client.close()
         await service._feed.close()
+        listening.close()
         await runner.cleanup()
 
 

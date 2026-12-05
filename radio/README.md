@@ -30,7 +30,8 @@ User-Agent and Icy-MetaData go to the station. Nothing else does, so no
 login: mpd sends `~/.netrc`'s default login to any server it connects to.
 
 Only your account can use it: the kernel's socket table says who owns the
-other end of each connection, and another account's is refused. Web pages
+other end of each connection, and another account's is refused as it's
+accepted, before anything of it is read, however many it opens. Web pages
 can't either: a request must be for 127.0.0.1 or localhost by name, with no
 `Origin` or `Sec-Fetch-` header (which every browser sends). And omarock uses
 it only while your account holds its port. Another account could take the port
