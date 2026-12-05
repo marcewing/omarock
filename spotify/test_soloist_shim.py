@@ -13,6 +13,7 @@ the release checks do that in a test VM). What's checked here is the rest of
 the rule: this account's connections reach Soloist, one whose far end has
 gone doesn't (its owner can't be checked), and other listeners are left alone.
 """
+import hashlib
 import json
 import os
 import socket
@@ -31,6 +32,7 @@ STANDIN = r"""
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <netinet/in.h>
@@ -72,10 +74,52 @@ int main(int argc, char **argv) {
   printf("], \"cmdline\": [\"");
   for (size_t i = 0; i + 1 < n; i++) printf(cmd[i] ? "%c" : "\", \"", cmd[i]);
   const char *p = getenv("LD_PRELOAD"), *k = getenv("OMAROCK_SOLOIST_KEY");
-  printf("\"], \"preload\": %s, \"keyfile\": %s}\n", p ? "true" : "false", k ? "true" : "false");
+  char comm[32] = ""; f = fopen("/proc/self/comm", "r"); if (f) { if (fgets(comm, sizeof comm, f)) comm[strcspn(comm, "\n")] = 0; fclose(f); }
+  printf("\"], \"preload\": %s, \"keyfile\": %s, \"comm\": \"%s\", \"fd3\": %s, \"fdvar\": %s}\n", p ? "true" : "false",
+         k ? "true" : "false", comm, fcntl(3, F_GETFD) >= 0 ? "true" : "false", getenv("OMAROCK_SOLOIST_FD") ? "true" : "false");
   return 0;
 }
 """
+
+
+def unit_start(standin, shim, tmp):
+    """omarock-soloist.service's own start, in a scratch home: it runs the
+    build soloist.sha256 names, from the descriptor it hashed, and stops with
+    79 for any other."""
+    unit = (HERE / "omarock-soloist.service").read_text()
+    start = next(line for line in unit.splitlines() if line.startswith("ExecStart="))
+    home = tmp / "home"
+    lib, share, conf, bin_ = (home / ".local/lib/omarock-soloist", home / ".local/share/omarock/spotify",
+                              home / ".config/omarock", home / "bin")
+    for d in (lib, share, conf, bin_):
+        d.mkdir(parents=True, exist_ok=True)
+    (lib / "soloist").write_bytes(standin.read_bytes())
+    (lib / "soloist").chmod(0o700)
+    (share / "omarock-soloist-shim.so").write_bytes(shim.read_bytes())
+    (conf / "soloist-key").write_text("the-test-key\n")
+    (bin_ / "getent").write_text("#!/bin/sh\nexit 0\n")
+    (bin_ / "getent").chmod(0o755)
+    argv = start[len("ExecStart="):].split(" ", 2)
+    assert argv[:2] == ["/usr/bin/bash", "-c"], argv[:2]
+    script = argv[2][1:-1].replace("%h", str(home)).replace("%H", "testhost").replace("%%", "%").replace("$$", "$")
+    env = dict(os.environ, PATH=f"{bin_}:{os.environ['PATH']}")
+    env.pop("LD_PRELOAD", None)
+
+    def start_unit():
+        return subprocess.run(["/usr/bin/bash", "-c", script], env=env, capture_output=True, text=True, timeout=20)
+
+    digest = hashlib.sha256((lib / "soloist").read_bytes()).hexdigest()
+    (lib / "soloist.sha256").write_text(f"{digest}  soloist\n")
+    run = start_unit()
+    got = json.loads(run.stdout) if run.returncode == 0 else {}
+    check("the unit starts the build its hash names, named soloist, with the key handed over",
+          got.get("comm") == "soloist" and got.get("fd3") is False and "the-test-key" in got.get("argv", []), (run.returncode, run.stderr, got))
+    (lib / "soloist.sha256").write_text(f"{'0' * 64}  soloist\n")
+    run = start_unit()
+    check("and any other build stops with 79", run.returncode == 79 and run.stdout == "", (run.returncode, run.stderr))
+    (lib / "soloist.sha256").unlink()
+    run = start_unit()
+    check("as does one with no hash recorded", run.returncode == 79 and run.stdout == "", (run.returncode, run.stderr))
 
 
 def check(what, ok, detail=""):
@@ -128,6 +172,20 @@ def main():
               f"{run.returncode} {run.stderr!r}")
         key.write_text("the-test-key\n")
 
+        # Its unit runs the very file it hashed, as /proc/self/fd/3.
+        run = subprocess.run(["bash", "-c", 'exec 3<"$0" && exec -a soloist /proc/self/fd/3 --api-key @key', str(standin)],
+                             env=dict(env, OMAROCK_SOLOIST_FD="3"), capture_output=True, text=True, timeout=10)
+        got = json.loads(run.stdout)
+        check("run as /proc/self/fd/3, it's named soloist again, and fd 3 is closed",
+              got["comm"] == "soloist" and got["fd3"] is False and got["fdvar"] is False
+              and got["argv"] == ["soloist", "--api-key", "the-test-key"], got)
+        run = subprocess.run(["bash", "-c", 'exec 3</dev/null && exec -a soloist "$0" --api-key @key', str(standin)],
+                             env=dict(env, OMAROCK_SOLOIST_FD="3"), capture_output=True, text=True, timeout=10)
+        got = json.loads(run.stdout)
+        check("an fd 3 that isn't the program running is left open",
+              got["fd3"] is True and got["fdvar"] is False and got["argv"][1:] == ["--api-key", "the-test-key"], got)
+        unit_start(standin, shim, tmp)
+
         for how in ("accept", "accept4"):
             control_port(standin, env, how)
         other_listeners(standin, env, tmp)
@@ -137,10 +195,10 @@ def main():
         start = next(line for line in unit.splitlines() if line.startswith("ExecStart="))
         check("the unit gives Soloist @key, and the shim only to Soloist's exec",
               "--api-key @key" in start and '$$(cat' not in start and "omarock-soloist-shim.so" in start
-              and 'export LD_PRELOAD="$$shim" OMAROCK_SOLOIST_KEY="$$key"; exec ' in start, start)
-        check("and starts only the Soloist build omarock checked",
-              "sha256sum --check --status soloist.sha256" in start and "exit 79" in start
-              and "RestartPreventExitStatus=10 78 79" in unit, start)
+              and 'export LD_PRELOAD="$$shim" OMAROCK_SOLOIST_KEY="$$key" OMAROCK_SOLOIST_FD=3; exec ' in start, start)
+        check("and starts only the Soloist build omarock checked, from the descriptor it hashed",
+              'exec 3<"$$dir/soloist"' in start and "sha256sum <&3" in start and "exec -a soloist /proc/self/fd/3 " in start
+              and "exit 79" in start and "RestartPreventExitStatus=10 78 79" in unit, start)
     print(f"{len(failures)} failure(s)")
     sys.exit(1 if failures else 0)
 

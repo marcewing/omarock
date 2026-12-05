@@ -70,13 +70,17 @@ soloist() {
 apple_set_up() { [[ -s $config/apple.json || -s $config/bridge-token ]]; }
 bus_output() { grep -o 'target.object = "[^"]*"' "$share/audio/omarock-bus.conf" 2>/dev/null | cut -d'"' -f2; }
 
+# When process PID started (clock ticks after boot, field 22 of its stat):
+# with its pid, that names the process, not a later one given the same pid.
+proc_started() { local s; s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1; s=${s##*) }; set -- $s; echo "${20}"; }
 # The last run, and whether a run still "running" really is (a terminal
-# killed outright leaves it so).
+# killed outright leaves it so): that process, by its pid and when it
+# started, not another that has its pid since.
 flow() {
-  local pid
+  local pid="" started=""
   [[ -s $state ]] || { echo null; return; }
-  pid=$(jq -r 'select(.result == "running") | .pid // empty' "$state" 2>/dev/null)
-  if [[ -n $pid ]] && ! kill -0 "$pid" 2>/dev/null; then
+  read -r pid started < <(jq -r 'select(.result == "running") | "\(.pid // "") \(.started // "")"' "$state" 2>/dev/null)
+  if [[ -n $pid ]] && { ! kill -0 "$pid" 2>/dev/null || [[ -n $started && $(proc_started "$pid") != "$started" ]]; }; then
     jq -c '.result = "stopped"' "$state" 2>/dev/null || echo null
   else
     jq -c . "$state" 2>/dev/null || echo null

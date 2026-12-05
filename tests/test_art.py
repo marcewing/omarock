@@ -360,6 +360,26 @@ def main():
         new = log.read_text().splitlines()[asked:]
         check("a refusal past its time is fetched again, a file isn't", new == ["/art/missing.png"], repr(new))
 
+        # Only the helper's own files are answers: a link in a made file's place
+        # is fetched afresh and replaced, and a FIFO in a refusal's place isn't
+        # read (a read would wait on it).
+        made_good = Path(by[base + "good.png"]["file"])
+        elsewhere = tmp / "elsewhere.png"
+        elsewhere.write_bytes(b"not omarock's")
+        made_good.unlink()
+        made_good.symlink_to(elsewhere)
+        refusal = next(folder.glob("*.no"))
+        refusal.unlink()
+        os.mkfifo(refusal)
+        before = len(log.read_text().splitlines())
+        again, _, result, took = run(folder, [base + "good.png", base + "missing.png"])
+        check("a link where a made file was is fetched afresh and replaced, never followed",
+              again[base + "good.png"].get("file") == str(made_good) and not made_good.is_symlink()
+              and made_good.read_bytes() == good and elsewhere.read_bytes() == b"not omarock's",
+              repr(again[base + "good.png"]))
+        check("and a FIFO in a refusal's place isn't waited on", took < 5 and result.returncode == 0,
+              f"{took:.1f} s, {result.returncode}, {len(log.read_text().splitlines()) - before} fetched")
+
         # The deadline is for everything: a trickle, a slow server, redirects.
         _, _, _, took = run(tmp / "fresh", [base + "trickle.png"], deadline=1.5)
         check("a body that trickles in stops at the deadline", 1.4 < took < 3.5, f"{took:.1f} s")

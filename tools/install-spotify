@@ -64,7 +64,8 @@ echo "omarock's Spotify units installed from ${commit:0:7}"
 private_soloist() {
   local d
   for d in "$HOME/.local/share/omarock-soloist" "$HOME/.cache/omarock-soloist"; do
-    if [[ -d $d ]]; then chmod -R go= "$d"; fi
+    # One walk that never follows a link (chmod -R follows one named to it).
+    if [[ -d $d && ! -L $d ]]; then find "$d" -xdev ! -type l -perm /077 -exec chmod go= {} +; fi
   done
 }
 private_soloist

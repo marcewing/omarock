@@ -95,19 +95,30 @@ newest_download() {
 # file, a link, one other accounts can write, or in a folder they can (and
 # could swap it for their own). A folder with the sticky bit (as /tmp) keeps
 # your file yours.
-not_yours() {
-  local f=$1 owner mode dir
+not_yours() {  # FILE [OPEN]: OPEN, /proc/self/fd/N, is FILE as it's open here
+  local f=$1 at=${2:-$1} owner mode dir
   [[ -L $f ]] && { echo "it's a link: name the file itself"; return 0; }
-  [[ -f $f ]] || { echo "it isn't a file"; return 0; }
-  read -r owner mode <<<"$(stat -c '%u %a' -- "$f")"
+  [[ -f $at ]] || { echo "it isn't a file"; return 0; }
+  read -r owner mode <<<"$(stat -L -c '%u %a' -- "$at")"
   [[ $owner == "$(id -u)" ]] || { echo "it belongs to another account (uid $owner), not you"; return 0; }
   (( 8#$mode & 8#022 )) && { echo "other accounts can change it (mode $mode): chmod go-w it, if it's the one you downloaded"; return 0; }
-  dir=$(dirname -- "$(realpath -- "$f")")
-  read -r owner mode <<<"$(stat -c '%u %a' -- "$dir")"
-  if (( 8#$mode & 8#022 )) && ! (( 8#$mode & 8#1000 )); then
-    echo "other accounts can change the folder it's in, $(printable "$dir")"
-    return 0
-  fi
+  # The folder it's in, and each one above it: yours or root's, and none that
+  # other accounts can change (a sticky one, as /tmp is, lets them change only
+  # their own files), or the file could be another by the time it's read.
+  dir=$(dirname -- "$(realpath -- "$at")")
+  while :; do
+    read -r owner mode <<<"$(stat -c '%u %a' -- "$dir")"
+    if [[ $owner != "$(id -u)" && $owner != 0 ]]; then
+      echo "the folder $(printable "$dir") belongs to another account (uid $owner)"
+      return 0
+    fi
+    if (( 8#$mode & 8#022 )) && ! (( 8#$mode & 8#1000 )); then
+      echo "other accounts can change the folder $(printable "$dir")"
+      return 0
+    fi
+    [[ $dir == / ]] && break
+    dir=$(dirname -- "$dir")
+  done
   return 0
 }
 
@@ -373,8 +384,11 @@ check() {
 }
 
 # The newest download, once you've seen it and said yes (on a terminal).
+# What offer showed: the download it asked about, as it was (size and time).
+offered=""
 offer() {
   local archive=$1 size saved origin answer from=no
+  offered=$(stat -c '%d:%i %s %Y' -- "$archive")
   size=$(numfmt --to=iec --suffix=B "$(stat -c %s -- "$archive")")
   saved=$(date -d "@$(stat -c %Y -- "$archive")" '+%b %-d at %H:%M')
   origin=$(origin_of "$archive")
@@ -401,13 +415,21 @@ install_build() {
     offer "$archive" || { say "Not installed."; return 1; }
   fi
   [[ -f $archive ]] || { wrong "there's no file $(printable "$archive")"; return 1; }
-  why=$(not_yours "$archive")
-  [[ -n $why ]] || why=$(not_spotify "$archive")
-  [[ -z $why ]] || { wrong "$(name_of "$archive") isn't installed: $why"; return 1; }
-  network || { wrong "no network: Soloist starts only with one, so a new build can't be checked now; try again when you're online"; return 1; }
+  # One open of the download: what's checked here, then copied into omarock's
+  # own folder, unpacked and installed, is that file, not whatever has its name
+  # by then; and, if you were asked, the one you were shown, unchanged since.
+  [[ ! -L $archive ]] && exec 4<"$archive" || { wrong "$(name_of "$archive") couldn't be read"; return 1; }
+  why=$(not_yours "$archive" /proc/self/fd/4)
+  [[ -n $why ]] || why=$(not_spotify /proc/self/fd/4)
+  [[ -n $why || -z $offered || $(stat -L -c '%d:%i %s %Y' /proc/self/fd/4) == "$offered" ]] \
+    || why="it changed after you were shown it: run this again"
+  [[ -z $why ]] || { exec 4<&-; wrong "$(name_of "$archive") isn't installed: $why"; return 1; }
+  network || { exec 4<&-; wrong "no network: Soloist starts only with one, so a new build can't be checked now; try again when you're online"; return 1; }
   install -d -m 700 "$dest"
   work=$(mktemp -d "$dest/.new.XXXXXX")
-  why=$(unpack "$archive" "$work") && why=$(usable "$work/soloist") || { wrong "$(name_of "$archive") isn't a Soloist omarock can use: $why"; return 1; }
+  head -c $((max_archive + 1)) <&4 >"$work/download"
+  exec 4<&-
+  why=$(unpack "$work/download" "$work") && why=$(usable "$work/soloist") || { wrong "$(name_of "$archive") isn't a Soloist omarock can use: $why"; return 1; }
   built=$(built_of "$work/soloist")
   ((built == 0 || $(date +%s) - built < 90 * 86400)) || { wrong "$(name_of "$archive") was built on $(day "$built") and has expired: download a new one from $page"; return 1; }
   if [[ -f $dest/soloist && -f $dest/soloist.sha256 ]] && [[ $(hash_of "$work/soloist") == $(hash_of "$dest/soloist") ]] \

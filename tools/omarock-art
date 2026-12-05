@@ -51,6 +51,7 @@ import os
 from pathlib import Path
 import socket
 import ssl
+import stat
 import struct
 import subprocess
 import sys
@@ -750,13 +751,22 @@ def make(url, folder, deadline, max_bytes, sources=()):
     for kind in ("jpg", "png"):
         path = folder / f"{key}.{kind}"
         try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            continue
+        # Only a file of the helper's own is an answer: a link or anything else
+        # in its place is fetched afresh, and replaced.
+        if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid():
             os.utime(path, follow_symlinks=False)
             return {"file": str(path)}
-        except FileNotFoundError:
-            pass
     refusal = folder / f"{key}.no"
     try:
-        held = json.loads(refusal.read_text())
+        # Not through a link, and never a FIFO or the like, which a read would
+        # wait on.
+        fd = os.open(refusal, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode): raise ValueError("not a file")
+            held = json.loads(f.read(4096))
         again = float(held["until"]) - time.time()
         if again > 0: return {"refused": str(held["why"]), "again": max(1, round(again))}
     except (OSError, ValueError, KeyError, TypeError):

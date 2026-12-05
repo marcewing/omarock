@@ -45,8 +45,9 @@ if [[ ! -e $config ]]; then
 fi
 chmod 600 "$config"
 systemctl --user daemon-reload
-# pip gives what it installs modes of its own (755, 711): yours alone too.
-chmod -R go= "$venv" "$dest"
+# pip gives what it installs modes of its own (755, 711): yours alone too, in
+# one walk that never follows a link (chmod -R follows one named to it).
+find "$venv" "$dest" -xdev ! -type l -perm /077 -exec chmod go= {} +
 echo "omarock-sxm installed from ${commit:0:7}"
 if $start; then
   systemctl --user enable omarock-sxm

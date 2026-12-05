@@ -87,7 +87,7 @@ call() {  # METHOD PATH [JSON]
   # The token goes to curl on stdin (-K -), never on its command line,
   # where anyone on this machine could read it (ps).
   out=$(printf 'header = "Authorization: Bearer %s"\n' "${token//[$'\n\r "\\']/}" \
-    | curl -K - "${args[@]}" "${reach_opts[@]}" "$BRIDGE$2") || die "can't reach the bridge at $BRIDGE"
+    | curl -q --noproxy '*' -K - "${args[@]}" "${reach_opts[@]}" "$BRIDGE$2") || die "can't reach the bridge at $BRIDGE"
   code=${out##*$'\n'}
   out=${out%$'\n'*}
   if [[ $code != 2* ]]; then
@@ -135,9 +135,44 @@ fresh_stream() {
 # The stream's address without its secret (as omarock's Apple.streamBase), so
 # an entry from before a new token or a bridge update is found too.
 stream_base() { sed -E 's#(/omarock)(-[0-9a-f]+)?\.ogg$#\1#' <<<"$1"; }
-# Queue positions (1-based) whose file is the bridge's stream, any address of it.
-stream_positions() {
-  mpc -f '%position%~%file%' playlist | awk -F'~' -v b="$(stream_base "$STREAM")" '{ f = $2; sub(/(-[0-9a-f]+)?\.ogg$/, "", f) } f == b { print $1 }'
+# Songs out of mpd's queue by their ids, a line each on stdin: unlike a
+# position, an id stays its song's while others come and go (omarock's panel
+# keeps the queue to Time Machine's year, say). mpc has no command for it, so
+# this speaks mpd's protocol, where mpc would find mpd (MPD_HOST, else its
+# socket). One already gone is fine.
+mpd_deleteids() {
+  python3 -I -c '
+import os, socket, sys
+host = os.environ.get("MPD_HOST") or os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/run/user/%d" % os.getuid(), "mpd/socket")
+password = ""
+if "@" in host[1:]:
+    password, host = host.rsplit("@", 1)
+if host.startswith(("/", "@")):
+    s = socket.socket(socket.AF_UNIX)
+    where = "\0" + host[1:] if host.startswith("@") else host
+else:
+    s = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET)
+    where = (host, int(os.environ.get("MPD_PORT") or 6600))
+s.settimeout(10)
+s.connect(where)
+f = s.makefile("rwb")
+if not f.readline().startswith(b"OK MPD "): sys.exit(1)
+def send(line):
+    f.write(line.encode() + b"\n")
+    f.flush()
+    return f.readline().decode(errors="replace")
+if password and not send("password \"%s\"" % password.replace("\\", "\\\\").replace("\"", "\\\"")).startswith("OK"): sys.exit(1)
+ok = True
+for line in sys.stdin:
+    song = line.strip()
+    if song.isdigit():
+        reply = send("deleteid " + song)
+        ok = ok and (reply.startswith("OK") or "No such song" in reply)
+sys.exit(0 if ok else 1)'
+}
+# The queue ids of the bridge's stream's entries, any address of it.
+stream_ids() {
+  mpc -f '%id%~%file%' playlist | awk -F'~' -v b="$(stream_base "$STREAM")" '{ f = $2; sub(/(-[0-9a-f]+)?\.ogg$/, "", f) } f == b { print $1 }'
 }
 
 rejoin() {
@@ -221,9 +256,7 @@ case $cmd in
     # The stream's address has a secret in it: awk has it from its
     # environment and mpc on stdin, never on a command line (which others on
     # this machine can read).
-    for pos in $(mpc -f '%position%~%file%' playlist | S=$STREAM awk -F'~' '$2 != ENVIRON["S"] {print $1}' | grep -xFf <(stream_positions) | sort -rn); do
-      mpc -q del "$pos"
-    done
+    mpc -f '%id%~%file%' playlist | S=$STREAM awk -F'~' '$2 != ENVIRON["S"] {print $1}' | { grep -xFf <(stream_ids) || true; } | mpd_deleteids
     pos=$(mpc -f '%position%~%file%' playlist | S=$STREAM awk -F'~' '$2 == ENVIRON["S"] {print $1; exit}')
     if [[ -z $pos ]]; then
       printf '%s\n' "$STREAM" | mpc -q insert
@@ -244,9 +277,7 @@ case $cmd in
   off)
     call POST /v1/pause '{}' >/dev/null || true
     [[ -n $STREAM ]] || fresh_stream
-    for pos in $(stream_positions | sort -rn); do
-      mpc -q del "$pos"
-    done
+    stream_ids | mpd_deleteids
     mpc -q single off
     mpc -q repeat off
     echo "Local music: the stream is out of mpd's queue"

@@ -20,10 +20,11 @@ private_file() {  # FILE WHAT [WHERE IT COMES FROM]: present and mode 600?
   if [[ $mode != 600 ]]; then bad "$2: $1 is mode $mode (chmod 600 it)"; return 1; fi
   ok "$2: $1 (mode 600)"
 }
-# DIR...: those there in which something is open to other accounts.
+# PATH...: those (folders or files) in which something is open to other
+# accounts. A symlink is never followed.
 open_to_others() {
   local d
-  for d; do [[ -d $d && -n $(find "$d" -perm /077 ! -type l -print -quit 2>/dev/null) ]] && printf '%s\n' "${d/#"$HOME"/\~}"; done
+  for d; do [[ ! -L $d && -e $d && -n $(find "$d" -perm /077 ! -type l -print -quit 2>/dev/null) ]] && printf '%s\n' "${d/#"$HOME"/\~}"; done
 }
 conf_value() { grep -E "^[[:space:]]*$2[[:space:]]" "$1" 2>/dev/null | head -1 | sed -E 's/^[[:space:]]*[a-z_]+[[:space:]]+"?([^"]*)"?.*/\1/'; }
 # X-Omarock: omarock's own services answer only requests that carry it. A
@@ -44,7 +45,7 @@ held_by_other() {
   [[ -n $uid ]] || return 1
   echo "$uid"
 }
-health() { held_by_other "$1" >/dev/null && return 0; curl -s -m 5 -H 'X-Omarock: 1' "$1/v1/health" 2>/dev/null; }
+health() { held_by_other "$1" >/dev/null && return 0; curl -q --noproxy '*' -s -m 5 -H 'X-Omarock: 1' "$1/v1/health" 2>/dev/null; }
 # bridge_reach BRIDGE: where its name leads, checked (tools/omarock-resolve:
 # a .local name is any account's to publish here, through avahi, while the
 # Mac is away, and one answered from this machine gets no token). Sets
@@ -149,7 +150,6 @@ for key in playlist_directory db_file state_file sticker_file; do
   p=$(conf_value "$conf" "$key")
   [[ -n $p ]] || continue
   p=${p/#\~/$HOME}
-  [[ $key == playlist_directory ]] || p=$(dirname "$p")
   [[ $p == "$HOME"/* ]] && mdirs+=("$p")
 done
 music=$(conf_value "$conf" music_directory)
@@ -317,7 +317,7 @@ if [[ $(setting appleMusic false) == true ]] || [[ -e $HOME/.config/omarock/appl
     bridge=""
   fi
   if [[ -n $bridge ]]; then
-    h=$(curl -s -m 5 "${reach_opts[@]}" -H 'X-Omarock: 1' "$bridge/v1/health" 2>/dev/null)
+    h=$(curl -q --noproxy '*' -s -m 5 "${reach_opts[@]}" -H 'X-Omarock: 1' "$bridge/v1/health" 2>/dev/null)
     if [[ -n $h ]]; then
       python3 -I -c '
 import json, sys
@@ -332,13 +332,13 @@ print("  " + ("\033[32m✓\033[0m the bridge answers, and may use Apple Music" i
       # answers, and says where its stream is (from 0.9.0 only with it).
       if [[ -r $tokenfile ]]; then
         code_stream=$(printf 'header = "Authorization: Bearer %s"\nheader = "X-Omarock: 1"\n' "$(tr -d '\n\r"\\' <"$tokenfile")" \
-          | curl -s -m 5 "${reach_opts[@]}" -K - -w '\n%{http_code}' "$bridge/v1/status" 2>/dev/null | tail -1)
+          | curl -q --noproxy '*' -s -m 5 "${reach_opts[@]}" -K - -w '\n%{http_code}' "$bridge/v1/status" 2>/dev/null | tail -1)
         if [[ $code_stream == 401 ]]; then
           bad "the bridge refused omarock's token: pair again (./install pair on the Mac, then its code in the settings' Apple Music tab)"
         elif [[ $code_stream == 200 ]]; then
           ok "the bridge accepts omarock's token"
           stream=$(printf 'header = "Authorization: Bearer %s"\nheader = "X-Omarock: 1"\n' "$(tr -d '\n\r"\\' <"$tokenfile")" \
-            | curl -s -m 5 "${reach_opts[@]}" -K - "$bridge/v1/health" 2>/dev/null \
+            | curl -q --noproxy '*' -s -m 5 "${reach_opts[@]}" -K - "$bridge/v1/health" 2>/dev/null \
             | python3 -I -c 'import json, sys; print(json.load(sys.stdin).get("stream") or "")' 2>/dev/null)
           [[ -n $stream ]] && ok "the bridge gives omarock its stream" || bad "the bridge doesn't say where its stream is"
         fi

@@ -30,6 +30,11 @@
 //    either is closed, after a look at the request (MSG_PEEK: Soloist still
 //    reads all of it) for up to a second.
 //
+// 4. Its own name back. Its unit runs the very file it hashed, as
+//    /proc/self/fd/3 ($OMAROCK_SOLOIST_FD), so the kernel names the process
+//    "3": this names it "soloist" again, and closes that descriptor, once
+//    it's checked to be the program running.
+//
 // It says in Soloist's log that it handed over the key, and once per port
 // that it guards it: tools/update-soloist checks a new Soloist build by those
 // two lines. tools/install-spotify builds it (cc -shared) into
@@ -47,6 +52,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/prctl.h>
+#include <sys/stat.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -54,7 +61,23 @@
 typedef int (*main_fn)(int, char **, char **);
 static main_fn soloist_main;
 
+// Run as /proc/self/fd/N: its name again, and N closed if it's this program.
+static void named_again(void) {
+  const char *fd = getenv("OMAROCK_SOLOIST_FD");
+  if (!fd) return;
+  char *end;
+  long n = strtol(fd, &end, 10);
+  struct stat held, running;
+  if (*fd && !*end && n > 2 && n < 1024 && fstat((int)n, &held) == 0 && stat("/proc/self/exe", &running) == 0 &&
+      held.st_dev == running.st_dev && held.st_ino == running.st_ino) {
+    close((int)n);
+    prctl(PR_SET_NAME, "soloist", 0, 0, 0);
+  }
+  unsetenv("OMAROCK_SOLOIST_FD");
+}
+
 static int with_key(int argc, char **argv, char **envp) {
+  named_again();
   const char *path = getenv("OMAROCK_SOLOIST_KEY");
   char *key = NULL;
   size_t size = 0;

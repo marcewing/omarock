@@ -158,6 +158,20 @@ class Graph:
         shutil.rmtree(self.work, ignore_errors=True)
 
 
+# Loads the guard and asks still() about a link there now: its own serial, and
+# another.
+STILL = r"""
+import importlib.util, json, subprocess, sys
+spec = importlib.util.spec_from_file_location("guard", sys.argv[1])
+guard = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(guard)
+objs = json.loads(subprocess.run(["pw-dump", "--no-colors"], capture_output=True, text=True).stdout)
+link = next(o for o in objs if o.get("type") == "PipeWire:Interface:Link" and o.get("info"))
+serial = link["info"]["props"]["object.serial"]
+print(guard.still(link["id"], serial), guard.still(link["id"], int(serial) + 100000))
+"""
+
+
 def settle(seconds=2):
     time.sleep(seconds)
 
@@ -280,6 +294,29 @@ try:
     g.make_sink(CARD, 1000, "FAKE speakers")
     settle(3)
     check(g.linked_from("omarock.output") == [CARD], f"the card back, the bus plays into it again: {g.linked_from('omarock.output')}")
+
+    # The guard holds the bus to the output install-audio pinned (its record),
+    # whatever the bus's own settings say by then.
+    pin = Path(g.env["HOME"]) / ".config/omarock/audio-output"
+    pin.parent.mkdir(parents=True, exist_ok=True)
+    pin.write_text(CARD + "\n")
+    g.make_sink("alsa_output.spare", 0, "FAKE spare output")  # something for the guard to look again at
+    settle()
+    check(g.linked_from("omarock.output") == [CARD], f"with the record naming the card, the bus's link is left alone: {g.linked_from('omarock.output')}")
+    log_before = len((g.work / "guard.log").read_text())
+    pin.write_text("alsa_output.elsewhere\n")
+    g.remove("alsa_output.spare")
+    settle()
+    said = (g.work / "guard.log").read_text()[log_before:]
+    check(CARD not in g.linked_from("omarock.output") and "not alsa_output.elsewhere, the output it was pinned to" in said,
+          f"with the bus's settings naming another output than the record, its link is cut: {g.linked_from('omarock.output')}")
+    pin.write_text(CARD + "\n")
+
+    # A link is cut by its number only while that's still the link judged:
+    # PipeWire gives a removed link's number to the next.
+    probe = subprocess.run([sys.executable, "-I", "-c", STILL, str(HERE / "omarock-guard.py")], env=g.env,
+                           capture_output=True, text=True, timeout=60)
+    check(probe.stdout.split() == ["True", "False"], f"a link is the one judged only while its serial is: {probe.stdout!r} {probe.stderr[-300:]!r}")
 
     # The bus's service stopped, then started again.
     g.stop_bus()

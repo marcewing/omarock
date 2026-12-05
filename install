@@ -317,7 +317,7 @@ held_by_other() {
   [[ -n $uid ]] || return 1
   echo "$uid"
 }
-health() { held_by_other "$1" >/dev/null && return 0; curl -s -m 5 -H 'X-Omarock: 1' "$1/v1/health" 2>/dev/null; }
+health() { held_by_other "$1" >/dev/null && return 0; curl -q --noproxy '*' -s -m 5 -H 'X-Omarock: 1' "$1/v1/health" 2>/dev/null; }
 # A folder as typed, made whole for mpd, which takes only absolute paths: ~,
 # and a path relative to your home folder ("Music"); empty is DEFAULT.
 full_path() {  # TYPED DEFAULT
@@ -346,17 +346,33 @@ mpd_conf() {
 conf_value() { grep -E "^[[:space:]]*$2[[:space:]]" "$1" 2>/dev/null | head -1 | sed -E 's/^[[:space:]]*[a-z_]+[[:space:]]+"?([^"]*)"?.*/\1/'; }
 set_conf_value() {  # FILE KEY VALUE: KEY's line becomes VALUE (or is added, first)
   python3 -I - "$@" <<'PY'
-import re, sys
+import os, re, sys, tempfile
+def replace(path, before, after):
+    # The file a symlink leads to is what's replaced (the link stays), all at
+    # once, with its mode, and only if it still holds what was read.
+    target = os.path.realpath(path)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(target), prefix=os.path.basename(target) + ".")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(after)
+        os.chmod(tmp, os.stat(target).st_mode & 0o7777)
+        if open(target).read() != before:
+            sys.exit("%s changed meanwhile: left as it is" % path)
+        os.replace(tmp, target)
+    except BaseException:
+        os.unlink(tmp)
+        raise
 path, key, value = sys.argv[1:]
 line = '%-19s "%s"\n' % (key, value.replace("\\", "\\\\").replace('"', '\\"'))
-lines = open(path).read().splitlines(True)
+before = open(path).read()
+lines = before.splitlines(True)
 for i, old in enumerate(lines):
     if re.match(r"\s*%s\s" % key, old):
         lines[i] = line
         break
 else:
     lines.insert(0, line)
-open(path, "w").write("".join(lines))
+replace(path, before, "".join(lines))
 PY
 }
 # mpd's TCP addresses in CONF (mpd has no logins: anyone who reaches one can
@@ -367,7 +383,7 @@ PY
 # would only advertise that port on the network, over zeroconf).
 mpd_tcp() {
   python3 -I - "$@" <<'PY'
-import re, sys
+import os, re, sys
 path, mode = sys.argv[1:]
 lines = open(path).read().split("\n")
 bind = re.compile(r'\s*bind_to_address\s+"?([^"\s]*)"?')
@@ -391,7 +407,9 @@ for line in lines:
 if mode == "show":
     print("\n".join(shown))
 else:
-    open(path + ".new", "w").write("\n".join(out))
+    if os.path.lexists(path + ".new"):
+        os.unlink(path + ".new")
+    open(path + ".new", "x").write("\n".join(out))
 PY
 }
 # Whether mpd listens on TCP: an address in CONF, none at all (mpd's default
@@ -400,8 +418,20 @@ mpd_on_tcp() {
   [[ -n $(mpd_tcp "$1" show) ]] || ! grep -qE '^[[:space:]]*bind_to_address' "$1" || active mpd.socket
 }
 # FILE.new in FILE's place, with FILE's mode: an mpd.conf kept private (it
-# can hold mpd's passwords) stays private.
-swap_in() { chmod --reference="$1" "$1.new" && mv "$1.new" "$1"; }
+# can hold mpd's passwords) stays private. A FILE that's a symlink (a dotfiles
+# manager's, say) stays one: the file it leads to is what's replaced.
+swap_in() {
+  local target tmp
+  target=$(readlink -f -- "$1") && [[ -f $target ]] \
+    || { bad "$1 doesn't lead to a file: left as it is"; rm -f -- "$1.new"; return 1; }
+  tmp=$(mktemp "$target.XXXXXX") || return 1
+  if cat -- "$1.new" >"$tmp" && chmod --reference="$target" "$tmp" && mv -T -- "$tmp" "$target"; then
+    rm -f -- "$1.new"
+    return 0
+  fi
+  rm -f -- "$tmp"
+  return 1
+}
 backed_up=""
 backup() {  # FILE: a copy beside it, once a run
   [[ -f $1 && $backed_up != *"|$1|"* ]] || return 0
@@ -411,16 +441,47 @@ backup() {  # FILE: a copy beside it, once a run
   backed_up+="|$1|"
 }
 
-# Into a file only you can read, from stdin, in a folder only you can open.
+# Into a file only you can read, from stdin, in a folder only you can open:
+# all at once, never empty, and never through a symlink (keys and logins go
+# only into a file of omarock's).
 write_private() {
+  local tmp
+  [[ ! -L $1 ]] || { bad "$1 is a symlink: omarock writes it only as a file of its own"; return 1; }
   install -d -m 700 "$(dirname "$1")"
-  (umask 077 && cat >"$1.new") && chmod 600 "$1.new" && mv "$1.new" "$1"
+  tmp=$(mktemp "$1.XXXXXX") || return 1
+  if cat >"$tmp" && [[ -s $tmp ]] && mv -T -- "$tmp" "$1"; then return 0; fi
+  rm -f -- "$tmp"
+  return 1
+}
+# omarock's settings file, from stdin, yours alone: the file it is, or the
+# one its symlink leads to (a dotfiles manager's), which stays a link.
+write_settings() {
+  local target tmp
+  target=$(readlink -m -- "$1")
+  if [[ -L $1 ]]; then
+    [[ -d $(dirname "$target") ]] || { bad "$1 leads to $target, whose folder isn't there: left as it is"; return 1; }
+  else
+    install -d -m 700 "$(dirname "$1")"
+  fi
+  tmp=$(mktemp "$target.XXXXXX") || return 1
+  if cat >"$tmp" && [[ -s $tmp ]] && mv -T -- "$tmp" "$target"; then return 0; fi
+  rm -f -- "$tmp"
+  return 1
+}
+# Whether omarock's settings file is there and isn't a JSON object, as a
+# hand edit can leave it: then it isn't written over, which would lose the
+# rest of it.
+settings_unreadable() {
+  [[ -s $1 ]] && ! jq -e 'type == "object"' "$1" >/dev/null 2>&1 || return 1
+  bad "$1 isn't valid JSON: fix it or move it aside, then run this again"
+  return 0
 }
 private_ok() { [[ -s $1 && $(stat -c %a "$1") == 600 ]]; }
-# DIR...: those there in which something is open to other accounts.
+# PATH...: those (folders or files) in which something is open to other
+# accounts. A symlink is never followed.
 open_to_others() {
   local d
-  for d; do [[ -d $d && -n $(find "$d" -perm /077 ! -type l -print -quit 2>/dev/null) ]] && printf '%s\n' "$d"; done
+  for d; do [[ ! -L $d && -e $d && -n $(find "$d" -perm /077 ! -type l -print -quit 2>/dev/null) ]] && printf '%s\n' "$d"; done
 }
 # omarock's own folders: its settings, keys and sign-ins, what you've played,
 # the services and programs it installed, its caches.
@@ -436,11 +497,12 @@ own_private() {
   mapfile -t all < <(own_dirs)
   mapfile -t open < <(open_to_others "${all[@]}")
   ((${#open[@]})) || return 0
-  run chmod -R go= "${open[@]}" && ok "omarock's files are yours alone now"
+  run find "${open[@]}" -xdev ! -type l -perm /077 -exec chmod go= {} + && ok "omarock's files are yours alone now"
 }
-# The folders mpd keeps its files in: its config's, and those mpd.conf names
-# for its playlists, database, state and stickers. Only in your home, and
-# never your music or a folder that holds it.
+# Where mpd keeps its files: its config's folder and its playlists' (all
+# that's in them), and its database, state and sticker files (those alone:
+# their folder may be one other programs share, ~/.local/share say). Only in
+# your home, and never your music or a folder that holds it.
 mpd_dirs() {  # CONF
   local key p music
   music=$(conf_value "$1" music_directory)
@@ -449,9 +511,7 @@ mpd_dirs() {  # CONF
     dirname "$1"
     for key in playlist_directory db_file state_file sticker_file; do
       p=$(conf_value "$1" "$key")
-      [[ -n $p ]] || continue
-      p=${p/#\~/$HOME}
-      if [[ $key == playlist_directory ]]; then echo "$p"; else dirname "$p"; fi
+      [[ -n $p ]] && echo "${p/#\~/$HOME}"
     done
   } | sort -u | while IFS= read -r p; do
     [[ $p == "$HOME"/* ]] || continue
@@ -523,6 +583,29 @@ declare -A done_=()
 
 # ---- 1. mpd ----
 
+# Where omarock's drop-in NAME goes in DIR: NAME, or omarock-NAME beside it
+# when a file of yours already has that name (each of omarock's starts
+# "# omarock:"), so yours is never written over, nor later taken out with
+# omarock's.
+dropin_at() {  # DIR NAME
+  local f=$1/$2
+  if [[ -L $f ]] || { [[ -e $f ]] && ! head -n 1 -- "$f" | matches '^# omarock:'; }; then f=$1/omarock-$2; fi
+  echo "$f"
+}
+# A drop-in of omarock's, from stdin, all at once, in place of an earlier one
+# of omarock's, and never of anything else (a link, a file of yours).
+put_dropin() {  # FILE
+  local tmp
+  if [[ -L $1 ]] || { [[ -e $1 ]] && ! head -n 1 -- "$1" | matches '^# omarock:'; }; then
+    bad "$1 isn't omarock's: left as it is"
+    return 1
+  fi
+  install -d "$(dirname "$1")"
+  tmp=$(mktemp "$1.XXXXXX") || return 1
+  if cat >"$tmp" && chmod 644 "$tmp" && mv -T -- "$tmp" "$1"; then return 0; fi
+  rm -f -- "$tmp"
+  return 1
+}
 # mpd-mpris looks for mpd on TCP unless told where it is (it doesn't read
 # MPD_HOST). Its drop-in gives it the socket, and so does the patched build's
 # (Apple Music's setup), which comes later and wins.
@@ -530,21 +613,20 @@ mpris_exec() {  # BINARY: mpd-mpris's ExecStart line, on omarock's socket
   printf 'ExecStart=%s -no-instance -network unix -host "%s"\n' "$1" "${mpd_socket//%/%%}"
 }
 mpris_patched_conf() {  # the patched build's drop-in
-  install -d "$units/mpd-mpris.service.d"
   { printf '# omarock: mpd-mpris, patched (patches/README.md)\n[Service]\nExecStart=\n'
-    mpris_exec '%h/.local/lib/omarock-mpris/mpd-mpris'; } >"$units/mpd-mpris.service.d/omarock-mpris.conf"
+    mpris_exec '%h/.local/lib/omarock-mpris/mpd-mpris'; } | put_dropin "$units/mpd-mpris.service.d/omarock-mpris.conf"
 }
 mpris_unsocketed() {
   local d=$units/mpd-mpris.service.d want
   want=$(mpris_exec x | cut -d' ' -f2-)
-  ! grep -qsF -- "$want" "$d/mpd-socket.conf" \
+  ! grep -qsF -- "$want" "$(dropin_at "$d" mpd-socket.conf)" \
     || { [[ -f $d/omarock-mpris.conf ]] && ! grep -qF -- "$want" "$d/omarock-mpris.conf"; }
 }
 mpris_socket() {
-  local d=$units/mpd-mpris.service.d
-  install -d "$d"
-  { printf '# omarock: mpd-mpris finds mpd on its socket\n[Service]\nExecStart=\n'; mpris_exec mpd-mpris; } >"$d/mpd-socket.conf"
-  ok "wrote $d/mpd-socket.conf"
+  local d=$units/mpd-mpris.service.d f
+  f=$(dropin_at "$d" mpd-socket.conf)
+  { printf '# omarock: mpd-mpris finds mpd on its socket\n[Service]\nExecStart=\n'; mpris_exec mpd-mpris; } | put_dropin "$f" || return 1
+  ok "wrote $f"
   if [[ -f $d/omarock-mpris.conf ]]; then mpris_patched_conf && ok "wrote $d/omarock-mpris.conf"; fi
   run systemctl --user daemon-reload
   if active mpd-mpris; then run systemctl --user restart mpd-mpris; fi
@@ -553,7 +635,7 @@ mpris_socket() {
 
 step_mpd() {
   step "mpd"
-  local need=() p conf music v
+  local need=() p conf music v f
   for p in mpd mpd-mpris mpc; do pacman -Q "$p" >/dev/null 2>&1 || need+=("$p"); done
   if ((${#need[@]})); then
     explain "omarock is a client for mpd, which plays the music and keeps the queue and playlists. mpc is its command line, and mpd-mpris passes the media keys to it. All three come from Arch's own repositories."
@@ -652,7 +734,7 @@ step_mpd() {
       printf '    %s\n' "${lines[@]}"
     fi
     $tcp_default && explain "mpd then listens there only, and no longer on TCP port 6600 (every network interface), where any account on this machine and anyone on your network could reach it. Other mpd clients find it with MPD_HOST (a question below)."
-    $need_dropin && explain "and a systemd drop-in, $dropin_dir/runtime-dir.conf, that makes the socket's folder."
+    $need_dropin && explain "and a systemd drop-in, $(dropin_at "$dropin_dir" runtime-dir.conf), that makes the socket's folder."
     confirm "Make these changes?" || { bad "omarock needs mpd's socket and playlists."; stopped; }
     if ((${#lines[@]})); then
       backup "$conf"
@@ -662,9 +744,9 @@ step_mpd() {
       changed=true
     fi
     if $need_dropin; then
-      install -d "$dropin_dir"
-      printf '# omarock: makes $XDG_RUNTIME_DIR/mpd for mpd'"'"'s socket\n[Service]\nRuntimeDirectory=mpd\n' >"$dropin_dir/runtime-dir.conf"
-      ok "wrote $dropin_dir/runtime-dir.conf"
+      f=$(dropin_at "$dropin_dir" runtime-dir.conf)
+      printf '# omarock: makes $XDG_RUNTIME_DIR/mpd for mpd'"'"'s socket\n[Service]\nRuntimeDirectory=mpd\n' | put_dropin "$f" \
+        && ok "wrote $f"
       run systemctl --user daemon-reload
       changed=true
     fi
@@ -707,7 +789,7 @@ step_mpd() {
   if $need_mask || ((${#open_mpd[@]})); then
     local why="A playlist saved from the queue while Apple Music plays holds the private address of the Mac's stream."
     if $need_mask; then
-      explain "mpd writes its playlists, database and state for every account on this machine to read. $why A drop-in ($dropin_dir/private.conf) has mpd write them for you alone."
+      explain "mpd writes its playlists, database and state for every account on this machine to read. $why A drop-in ($(dropin_at "$dropin_dir" private.conf)) has mpd write them for you alone."
       ((${#open_mpd[@]})) && explain "Its folders become yours alone too (700, and what's in them 600):"
     else
       explain "Every account on this machine can read these folders of mpd's. $why They become yours alone (700, and what's in them 600):"
@@ -715,13 +797,13 @@ step_mpd() {
     ((${#open_mpd[@]})) && listing "${open_mpd[@]}"
     if confirm "Keep mpd's files private?"; then
       if $need_mask; then
-        install -d "$dropin_dir"
-        printf '# omarock: mpd'"'"'s playlists, database and state are yours alone\n[Service]\nUMask=0077\n' >"$dropin_dir/private.conf"
-        ok "wrote $dropin_dir/private.conf"
+        f=$(dropin_at "$dropin_dir" private.conf)
+        printf '# omarock: mpd'"'"'s playlists, database and state are yours alone\n[Service]\nUMask=0077\n' | put_dropin "$f" \
+          && ok "wrote $f"
         run systemctl --user daemon-reload
         changed=true
       fi
-      if ((${#open_mpd[@]})); then run chmod -R go= "${open_mpd[@]}" && ok "mpd's files are yours alone"; fi
+      if ((${#open_mpd[@]})); then run find "${open_mpd[@]}" -xdev ! -type l -perm /077 -exec chmod go= {} + && ok "mpd's files are yours alone"; fi
     else
       note "mpd's files stay readable by every account here"
     fi
@@ -781,11 +863,11 @@ step_mpd() {
 
   # A crash: mpd's own unit leaves it down; a drop-in brings it back.
   if [[ $(systemctl --user show mpd -p Restart --value 2>/dev/null) == no ]]; then
-    explain "If mpd crashes, it stays down until you start it again. A drop-in ($dropin_dir/restart.conf) brings it back$([[ $(conf_value "$conf" restore_paused) == yes ]] && echo ", paused")."
+    explain "If mpd crashes, it stays down until you start it again. A drop-in ($(dropin_at "$dropin_dir" restart.conf)) brings it back$([[ $(conf_value "$conf" restore_paused) == yes ]] && echo ", paused")."
     if confirm "Bring mpd back after a crash?"; then
-      install -d "$dropin_dir"
-      printf '# omarock: bring mpd back if it crashes\n[Service]\nRestart=on-failure\nRestartSec=2\n' >"$dropin_dir/restart.conf"
-      ok "wrote $dropin_dir/restart.conf"
+      f=$(dropin_at "$dropin_dir" restart.conf)
+      printf '# omarock: bring mpd back if it crashes\n[Service]\nRestart=on-failure\nRestartSec=2\n' | put_dropin "$f" \
+        && ok "wrote $f"
       run systemctl --user daemon-reload
     fi
   fi
@@ -793,17 +875,16 @@ step_mpd() {
   # The media keys: mpd-mpris exits whenever mpd restarts, and its unit
   # doesn't bring it back; a drop-in does.
   local mpris_dir=$units/mpd-mpris.service.d
-  if [[ ! -f $mpris_dir/follow-mpd.conf ]]; then
+  if [[ ! -e $mpris_dir/follow-mpd.conf && ! -L $mpris_dir/follow-mpd.conf ]]; then
     explain "mpd-mpris passes the media keys to mpd. It exits whenever mpd restarts and stays down; a drop-in ($mpris_dir/follow-mpd.conf) brings it back."
     if confirm "Add it?"; then
-      install -d "$mpris_dir"
-      printf '# omarock: follow mpd, and come back after it restarts\n[Unit]\nPartOf=mpd.service\n\n[Service]\nRestart=always\nRestartSec=3\n' >"$mpris_dir/follow-mpd.conf"
-      ok "wrote $mpris_dir/follow-mpd.conf"
+      printf '# omarock: follow mpd, and come back after it restarts\n[Unit]\nPartOf=mpd.service\n\n[Service]\nRestart=always\nRestartSec=3\n' \
+        | put_dropin "$mpris_dir/follow-mpd.conf" && ok "wrote $mpris_dir/follow-mpd.conf"
       run systemctl --user daemon-reload
     fi
   fi
   if mpris_unsocketed; then
-    explain "mpd-mpris looks for mpd on TCP unless it's told where mpd is. A drop-in ($mpris_dir/mpd-socket.conf) gives it the socket$([[ -f $mpris_dir/omarock-mpris.conf ]] && echo ", and the patched mpd-mpris's (omarock-mpris.conf) does too")."
+    explain "mpd-mpris looks for mpd on TCP unless it's told where mpd is. A drop-in ($(dropin_at "$mpris_dir" mpd-socket.conf)) gives it the socket$([[ -f $mpris_dir/omarock-mpris.conf ]] && echo ", and the patched mpd-mpris's (omarock-mpris.conf) does too")."
     if confirm "Give mpd-mpris the socket?"; then
       mpris_socket
     else
@@ -921,15 +1002,34 @@ key_taken() {
 }
 key_out() {  # omarock's lines out of the bindings, with the blank line above them
   python3 -I - "$bindings" "$key_begin" "$key_end" <<'PY'
-import sys
+import os, sys, tempfile
+def replace(path, before, after):
+    # The file a symlink leads to is what's replaced (the link stays), all at
+    # once, with its mode, and only if it still holds what was read.
+    target = os.path.realpath(path)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(target), prefix=os.path.basename(target) + ".")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(after)
+        os.chmod(tmp, os.stat(target).st_mode & 0o7777)
+        if open(target).read() != before:
+            sys.exit("%s changed meanwhile: left as it is" % path)
+        os.replace(tmp, target)
+    except BaseException:
+        os.unlink(tmp)
+        raise
 path, begin, end = sys.argv[1:]
-lines = open(path).read().split("\n")
-if begin in lines and end in lines:
-    a, b = lines.index(begin), lines.index(end)
-    if a > 0 and lines[a - 1] == "":
+before = open(path).read()
+lines = before.split("\n")
+if begin in lines and end in lines[lines.index(begin):]:
+    a = lines.index(begin)
+    b = lines.index(end, a)
+    # omarock's lines go; any of yours between them stay.
+    kept = [l for l in lines[a + 1:b] if not l.strip().startswith('o.bind("SUPER + CTRL + M", "omarock",')]
+    if a > 0 and lines[a - 1] == "" and not kept:
         a -= 1
-    del lines[a:b + 1]
-    open(path, "w").write("\n".join(lines))
+    lines[a:b + 1] = kept
+    replace(path, before, "\n".join(lines))
 PY
 }
 
@@ -1052,7 +1152,7 @@ step_bus() {
       && run "$repo/tools/omarock-volume" "${vol:-40}" >/dev/null
     backup "$conf"
     python3 -I - "$conf" <<'PY' || return 1
-import re, sys
+import os, re, sys
 path = sys.argv[1]
 out, inside = [], False
 for line in open(path).read().splitlines():
@@ -1067,7 +1167,9 @@ for line in open(path).read().splitlines():
     out.append(line)
 block = ['', 'audio_output {', '    type        "pipewire"', '    name        "omarock"',
          '    target      "omarock"', '    mixer_type  "none"', '}']
-open(path + ".new", "w").write("\n".join(out + block) + "\n")
+if os.path.lexists(path + ".new"):
+    os.unlink(path + ".new")
+open(path + ".new", "x").write("\n".join(out + block) + "\n")
 PY
     swap_in "$conf"
     run systemctl --user restart mpd
@@ -1215,14 +1317,17 @@ cleanup_firewall() {
   sudo systemctl stop "$firewall_timer.timer" 2>/dev/null
   added_rules=()
 }
+# When process PID started (clock ticks after boot, field 22 of its stat):
+# with its pid, that names the process, not a later one given the same pid.
+proc_started() { local s; s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1; s=${s##*) }; set -- $s; echo "${20}"; }
 # How this run went, into setup.json for omarock's settings: running while it
 # runs, then done, stopped (Ctrl-C, the terminal closed) or failed.
 record() {  # RESULT [EXIT CODE]
   [[ -n $flow ]] || return 0
   local json
   json=$(jq -n --arg piece "$flow" --arg action "$action" --arg result "$1" --argjson code "${2:-0}" \
-    --argjson at "$(date +%s)" --argjson pid $$ \
-    '{piece: $piece, action: $action, result: $result, code: $code, at: $at, pid: $pid}') \
+    --argjson at "$(date +%s)" --argjson pid $$ --argjson started "$(proc_started $$ || echo null)" \
+    '{piece: $piece, action: $action, result: $result, code: $code, at: $at, pid: $pid, started: $started}') \
     && write_private "$state_dir/setup.json" <<<"$json"
 }
 # However the installer ends (done, stopped, Ctrl-C during a command, the
@@ -1288,8 +1393,12 @@ step_spotify() {
   else
     explain "Now you must pair Soloist with your account."
     if grep -qs '^ENABLED=yes' /etc/ufw/ufw.conf; then
-      local port nets=()
-      port=$(ss -ltnpH 2>/dev/null | awk '/"soloist"/ && $4 !~ /^127\./ {n = split($4, a, ":"); print a[n]; exit}')
+      local port="" pid nets=()
+      # Its Connect discovery port: what omarock-soloist's own process listens
+      # on beyond loopback (not any program called soloist).
+      pid=$(systemctl --user show -p MainPID --value omarock-soloist)
+      [[ -n $pid && $pid != 0 ]] && port=$(ss -ltnpH 2>/dev/null \
+        | awk -v p="pid=$pid," 'index($0, p) && $4 !~ /^(127\.|\[::1\]|\[::ffff:127\.)/ {n = split($4, a, ":"); print a[n]; exit}')
       mapfile -t nets < <(lan_networks)
       if [[ -z $port ]]; then
         note "Soloist isn't listening for Spotify apps: journalctl --user -u omarock-soloist"
@@ -1418,14 +1527,14 @@ bridge_reach() {
 bridge_status() {  # BRIDGE TOKENFILE: the HTTP status of an authenticated request
   bridge_reach "$1" || { printf 000; return 0; }
   printf 'header = "Authorization: Bearer %s"\n' "$(<"$2")" \
-    | curl -s -m 5 -o /dev/null -w '%{http_code}' "${reach_opts[@]}" -K - "$1/v1/status" 2>/dev/null
+    | curl -q --noproxy '*' -s -m 5 -o /dev/null -w '%{http_code}' "${reach_opts[@]}" -K - "$1/v1/status" 2>/dev/null
 }
 # The bridge's stream, from its health asked with the token: from bridge 0.9.0
 # the stream's address has a secret in it, given only with the token.
 bridge_stream() {  # BRIDGE TOKENFILE
   bridge_reach "$1" || return 0
   printf 'header = "Authorization: Bearer %s"\nheader = "X-Omarock: 1"\n' "$(<"$2")" \
-    | curl -s -m 5 "${reach_opts[@]}" -K - "$1/v1/health" 2>/dev/null | jq -r '.stream // empty' 2>/dev/null
+    | curl -q --noproxy '*' -s -m 5 "${reach_opts[@]}" -K - "$1/v1/health" 2>/dev/null | jq -r '.stream // empty' 2>/dev/null
 }
 
 step_apple() {
@@ -1565,9 +1674,13 @@ set_setting() {  # KEY JSON: one of omarock's settings, into its settings file
   local now json file=$config/settings.json
   now=$(setting "$1" "")
   [[ $now == "$(jq -r 'if type == "string" then . else tostring end' <<<"$2")" ]] && return 0
-  json=$({ [[ -s $file ]] && jq --arg k "$1" '.[$k] = input' "$file" - <<<"$2"; } 2>/dev/null \
-    || jq -n --arg k "$1" '{($k): input}' <<<"$2") \
-    && write_private "$file" <<<"$json"
+  settings_unreadable "$file" && return 1
+  if [[ -s $file ]]; then
+    json=$(jq --arg k "$1" '.[$k] = input' "$file" - <<<"$2")
+  else
+    json=$(jq -n --arg k "$1" '{($k): input}' <<<"$2")
+  fi || return 1
+  write_settings "$file" <<<"$json" || return 1
   printf '  %s%s: %s%s\n' "$dim" "$1" "$(jq -r . <<<"$2")" "$reset"
   printed
 }
@@ -1575,9 +1688,10 @@ set_setting() {  # KEY JSON: one of omarock's settings, into its settings file
 unset_setting() {  # KEY...: out of omarock's settings file, back to their defaults
   local file=$config/settings.json k json
   [[ -f $file ]] || return 0
+  settings_unreadable "$file" && return 1
   for k; do
     jq -e --arg k "$k" 'has($k)' "$file" >/dev/null 2>&1 || continue
-    json=$(jq --arg k "$k" 'del(.[$k])' "$file") && write_private "$file" <<<"$json"
+    json=$(jq --arg k "$k" 'del(.[$k])' "$file") && write_settings "$file" <<<"$json"
     printf '  %s%s: back to its default%s\n' "$dim" "$k" "$reset"
     printed
   done
@@ -1792,19 +1906,53 @@ un_sxm() {
 streams_left=()
 streams_unchecked=""
 stream_shape='/omarock-[0-9a-f]{32}[.]ogg'
+# Songs out of mpd's queue by their ids, a line each on stdin: unlike a
+# position, an id stays its song's while others come and go (omarock's panel
+# keeps the queue to Time Machine's year, say). mpc has no command for it, so
+# this speaks mpd's protocol, where mpc would find mpd (MPD_HOST, else its
+# socket). One already gone is fine.
+mpd_deleteids() {
+  python3 -I -c '
+import os, socket, sys
+host = os.environ.get("MPD_HOST") or os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/run/user/%d" % os.getuid(), "mpd/socket")
+password = ""
+if "@" in host[1:]:
+    password, host = host.rsplit("@", 1)
+if host.startswith(("/", "@")):
+    s = socket.socket(socket.AF_UNIX)
+    where = "\0" + host[1:] if host.startswith("@") else host
+else:
+    s = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET)
+    where = (host, int(os.environ.get("MPD_PORT") or 6600))
+s.settimeout(10)
+s.connect(where)
+f = s.makefile("rwb")
+if not f.readline().startswith(b"OK MPD "): sys.exit(1)
+def send(line):
+    f.write(line.encode() + b"\n")
+    f.flush()
+    return f.readline().decode(errors="replace")
+if password and not send("password \"%s\"" % password.replace("\\", "\\\\").replace("\"", "\\\"")).startswith("OK"): sys.exit(1)
+ok = True
+for line in sys.stdin:
+    song = line.strip()
+    if song.isdigit():
+        reply = send("deleteid " + song)
+        ok = ok and (reply.startswith("OK") or "No such song" in reply)
+sys.exit(0 if ok else 1)'
+}
 un_streams() {
-  local pos name
+  local ids name
   command -v mpc >/dev/null || return 0
   if ! mpc status >/dev/null 2>&1; then
     streams_unchecked=yes
     note "mpd isn't answering, so its queue and playlists couldn't be checked for the Mac's stream (its address has a secret): with mpd running, ./install --remove apple-music looks again"
     return 0
   fi
-  mapfile -t pos < <(mpc -f '%position% %file%' playlist 2>/dev/null \
-    | awk -v re="$stream_shape" '$2 ~ re {print $1}' | sort -rn)
-  if ((${#pos[@]})); then
+  mapfile -t ids < <(mpc -f '%id% %file%' playlist 2>/dev/null | awk -v re="$stream_shape" '$2 ~ re {print $1}')
+  if ((${#ids[@]})); then
     explain "mpd's queue has the Mac's stream (its address has a secret): it comes out."
-    for name in "${pos[@]}"; do run mpc -q del "$name"; done
+    printf '%s\n' "${ids[@]}" | mpd_deleteids && ok "out of mpd's queue" || bad "it didn't all come out of mpd's queue: mpc playlist shows what's left"
   fi
   while IFS= read -r name; do
     mpc playlist "$name" 2>/dev/null | awk -v re="$stream_shape" '$0 ~ re {found = 1} END {exit !found}' && streams_left+=("$name")
@@ -1817,7 +1965,10 @@ un_apple() {
   token=$(setting appleTokenFile "")
   [[ -z $token ]] && token=$config/bridge-token
   token=${token/#\~/$HOME}
-  mapfile -t paths < <(present "$config/apple.json" "$token")
+  # The token's file is a setting's (appleTokenFile): only a file, or a link,
+  # is taken out, never a folder it might name.
+  [[ -d $token && ! -L $token ]] && token=""
+  mapfile -t paths < <(present "$config/apple.json" ${token:+"$token"})
   mapfile -t flac < <(present "$units/mpd.service.d/omarock-flac.conf" "$HOME/.local/lib/omarock-flac")
   mapfile -t mpris < <(present "$units/mpd-mpris.service.d/omarock-mpris.conf" "$HOME/.local/lib/omarock-mpris")
   step "Apple Music"
@@ -1830,7 +1981,8 @@ un_apple() {
   listing "${paths[@]}" "${flac[@]}" "${mpris[@]}"
   confirm "Remove Apple Music from this machine?" || return 1
   un_streams
-  run rm -rf "${paths[@]}" "${flac[@]}" "${mpris[@]}"
+  ((${#paths[@]} == 0)) || run rm -f -- "${paths[@]}"
+  ((${#flac[@]} + ${#mpris[@]} == 0)) || run rm -rf -- "${flac[@]}" "${mpris[@]}"
   if ((${#flac[@]} + ${#mpris[@]})); then
     rmdir "$units/mpd.service.d" "$units/mpd-mpris.service.d" 2>/dev/null
     run systemctl --user daemon-reload
@@ -1898,7 +2050,7 @@ un_patches() {
 # back; "write" writes CONF.new.
 mpd_conf_undo() {
   python3 -I - "$@" <<'PY'
-import re, sys
+import os, re, sys
 path, mode = sys.argv[1:]
 lines = open(path).read().split("\n")
 out, back, i = [], [], 0
@@ -1927,7 +2079,9 @@ while i < len(lines):
 if mode == "show":
     print("\n".join(back))
 else:
-    open(path + ".new", "w").write("\n".join(out).rstrip("\n") + "\n")
+    if os.path.lexists(path + ".new"):
+        os.unlink(path + ".new")
+    open(path + ".new", "x").write("\n".join(out).rstrip("\n") + "\n")
 PY
 }
 
@@ -1989,7 +2143,7 @@ un_bus() {
 # mpd_conf_undo.
 mpd_socket_undo() {
   python3 -I - "$@" <<'PY'
-import re, sys
+import os, re, sys
 path, mode = sys.argv[1:]
 lines = open(path).read().split("\n")
 out, gone, i = [], [], 0
@@ -2013,7 +2167,9 @@ while i < len(lines):
 if mode == "show":
     print("\n".join(gone))
 else:
-    open(path + ".new", "w").write("\n".join(out).rstrip("\n") + "\n")
+    if os.path.lexists(path + ".new"):
+        os.unlink(path + ".new")
+    open(path + ".new", "x").write("\n".join(out).rstrip("\n") + "\n")
 PY
 }
 
@@ -2021,9 +2177,9 @@ un_mpd() {
   local conf gone dropins=() f envd=${XDG_CONFIG_HOME:-$HOME/.config}/environment.d/omarock-mpd.conf
   conf=$(mpd_conf)
   gone=$([[ -f $conf ]] && mpd_socket_undo "$conf" show)
-  for f in "$units/mpd.service.d/runtime-dir.conf" "$units/mpd.service.d/restart.conf" "$units/mpd.service.d/private.conf" \
-           "$units/mpd-mpris.service.d/follow-mpd.conf" "$units/mpd-mpris.service.d/mpd-socket.conf" "$envd"; do
-    head -1 "$f" 2>/dev/null | matches '^# omarock:' && dropins+=("$f")
+  for f in "$units"/mpd.service.d/{,omarock-}{runtime-dir,restart,private}.conf \
+           "$units"/mpd-mpris.service.d/{,omarock-}{follow-mpd,mpd-socket}.conf "$envd"; do
+    [[ ! -L $f ]] && head -1 "$f" 2>/dev/null | matches '^# omarock:' && dropins+=("$f")
   done
   [[ -n $gone ]] || ((${#dropins[@]})) || return 0
   step "omarock's changes to mpd"
