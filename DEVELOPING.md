@@ -283,7 +283,10 @@ mpd with mpd's `null` output, or a private PipeWire.
     link) keeps its mode there. `./install` walks with file descriptors
     (`tools/omarock-files private`), so nothing swapped in after it looked is
     changed. For mpd's database, state and sticker files, those files alone,
-    not the folder they're in (often one other programs share).
+    not the folder they're in (often one other programs share). The panel's
+    walk (`Panel.makePrivate`) keeps to the same rule, with `find` and a
+    `chmod -h` that doesn't follow a link put in a file's place after `find`
+    looked.
   - Things are acted on by what they are, not by a name or a number that
     could be another's by then: Soloist's process by its unit's main pid, not
     by its name; mpd's songs by id (`mpd_deleteids`), not position; a setup

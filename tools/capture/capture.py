@@ -7418,18 +7418,42 @@ def private_files_scenario(host, failures):
     for path, mode in ((elsewhere, 0o755), (elsewhere / "inside", 0o755), (elsewhere / "file", 0o644)): path.chmod(mode)
     linked.parent.mkdir(parents=True, exist_ok=True)
     linked.symlink_to(elsewhere)
+    # A file of the user's elsewhere, shared on purpose, with another name in
+    # omarock's cache (a hard link, as a dedup tool makes); and apple.json a
+    # link to the user's dotfiles: what they lead to is left as it is.
+    shared, hard = home / "shared-file", dirs[3] / "deduped"
+    shared.write_text("x\n")
+    shared.chmod(0o644)
+    os.link(shared, hard)
+    apple_json = BRIDGE["config"]
+    apple_was = apple_json.read_bytes() if apple_json.exists() and not apple_json.is_symlink() else None
+    dotfile = home / "dotfiles-apple.json"
+    dotfile.write_text(json.dumps({"bridge": "http://127.0.0.1:9", "stream": "http://127.0.0.1:9/omarock.ogg"}))
+    dotfile.chmod(0o640)
+    apple_json.unlink(missing_ok=True)
+    apple_json.symlink_to(dotfile)
     host.call("reload")
     wait_for(lambda: host.call("state", quiet=True) != "", "the widget again")
+    left = [f"0o644 {hard.relative_to(home)}"]
     try:
-        wait_for(lambda: not opened(), "omarock's folders private", timeout=10)
+        wait_for(lambda: opened() == left, "omarock's folders private", timeout=10)
     except RuntimeError:
         pass
-    check(not opened(), "as omarock loads, its folders become yours alone (700, files 600): " + repr(opened()), failures)
+    check(opened() == left, "as omarock loads, its folders become yours alone (700, files 600): " + repr(opened()), failures)
     modes = [oct(p.stat().st_mode & 0o777) for p in (elsewhere, elsewhere / "inside", elsewhere / "file")]
     check(linked.is_symlink() and modes == ["0o755", "0o755", "0o644"],
           "a folder of omarock's that's a link: what it points to is left as it is: " + repr(modes), failures)
+    host.settle(1)
+    check(oct(shared.stat().st_mode & 0o777) == "0o644" and oct(dotfile.stat().st_mode & 0o777) == "0o640",
+          "a file with another name outside omarock's folders, and what a linked apple.json leads to, keep their modes: "
+          + repr([oct(shared.stat().st_mode & 0o777), oct(dotfile.stat().st_mode & 0o777)]), failures)
     linked.unlink()
     shutil.rmtree(elsewhere)
+    hard.unlink()
+    shared.unlink()
+    apple_json.unlink()
+    dotfile.unlink()
+    if apple_was is not None: apple_json.write_bytes(apple_was)
     for d in dirs:
         (d / "from-an-older-omarock.json").unlink()
     # A setting saved: settings.json written anew, yours alone.

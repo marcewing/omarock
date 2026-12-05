@@ -4103,7 +4103,7 @@ Panel {
     id: appleConfigPrivate
     deadline: 5000
     property string made: ""
-    command: ["chmod", "go=", appleConfigFile.path]
+    command: ["sh", "-c", root.makePrivate, "sh", appleConfigFile.path]
   }
 
   // The bridge the token was paired with (tools/omarock-account keeps it in
@@ -4146,19 +4146,23 @@ Panel {
       root.bridgeShipped = m ? m[1] : ""
     }
   }
+  // Making what's at each path yours alone: folders, and files of yours with
+  // no other name (a hard link's other name can be anywhere, a file of yours
+  // someone else reads), never through a link, nor off the path's filesystem.
+  // chmod -R follows a link named on its command line, and chmod follows one
+  // put in a file's place after find looked: -h doesn't.
+  readonly property string makePrivate: 'u=$(id -u) || exit 0; for p; do find "$p" -xdev \\( -type d -o -type f -links 1 \\) '
+    + '-uid "$u" -perm /077 -exec chmod -h go= {} + 2>/dev/null; done; exit 0'
 
   // omarock's own folders are yours alone (700, and what's in them 600),
   // whatever an older omarock or a tool run by hand left: its settings, keys
   // and sign-ins, what you've played, the services and programs it installed,
-  // its caches. Once, as the panel loads. A walk of each folder that never
-  // follows a link, nor leaves the folder's filesystem: chmod -R follows a
-  // link named on its command line, so a folder swapped for a link would
-  // have had wherever it points made private instead.
+  // its caches. Once, as the panel loads (makePrivate).
   Job {
     id: ownPrivate
     deadline: 60000
     readonly property string home: Quickshell.env("HOME")
-    command: ["sh", "-c", 'for d; do find "$d" -xdev ! -type l -perm /077 -exec chmod go= {} + 2>/dev/null; done; exit 0',
+    command: ["sh", "-c", root.makePrivate,
       "sh", root.configDir, home + "/.local/share/omarock", home + "/.local/state/omarock", home + "/.cache/omarock",
       home + "/.local/lib/omarock-mpris", home + "/.local/lib/omarock-soloist",
       home + "/.local/share/omarock-soloist", home + "/.cache/omarock-soloist"]
