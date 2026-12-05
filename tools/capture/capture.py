@@ -337,6 +337,7 @@ def scenarios(host, output, socket_path, command_log, failures):
     # Last, as it unloads the widget.
     settings_scenario(host, output, failures)
     held_enter_scenario(host, failures)
+    services_scenario(host, failures)
     setup_scenario(host, output, failures)
     sources_switch_scenario(host, socket_path, failures)
     fresh_start_scenario(host, socket_path, failures)
@@ -7000,6 +7001,90 @@ def held_enter_scenario(host, failures):
         file.unlink(missing_ok=True)
 
 
+def services_scenario(host, failures):
+    """What the settings say of a source's services comes from systemd, not
+    from its switch alone (the release review): a source switched off says
+    its services are stopped only when none runs or starts with the session,
+    and otherwise needs you (a Fix… and a dot). The sound output says it
+    plays only into its output only when mpd plays into the bus alone, the
+    bus and its guard run, and the bus is aimed at the output pinned."""
+    home = Path(host.env["HOME"])
+    fake_units = home / ".fake-systemd"
+    share, config = home / ".local/share/omarock/audio", home / ".config/omarock"
+    mpd_conf = home / ".config/mpd/mpd.conf"
+
+    def settings_again():
+        host.call("close")
+        host.call("open")
+        wait_for(lambda: host.state()["opened"], "open")
+        host.call("press", ",")
+        wait_for(lambda: host.state()["settingsOpen"] and host.state()["settingsRows"], "settings open")
+
+    def note(key, wanted, description):
+        try:
+            wait_for(lambda: wanted(host.state()["settingNotes"][key]), description, timeout=8)
+        except RuntimeError:
+            pass
+        return host.state()["settingNotes"][key]
+
+    try:
+        # Spotify and SiriusXM switched off, as by hand or a setup that
+        # stopped short, their services still on (the harness's set up ones).
+        host.call("settings", json.dumps({"spotify": False, "siriusXM": False}))
+        settings_again()
+        sp = note("spotify", lambda n: n["kind"] == "bad", "Spotify's note")
+        xm = note("siriusXM", lambda n: n["kind"] == "bad", "SiriusXM's note")
+        s = host.state()
+        check(sp["kind"] == "bad" and "still run" in sp["text"] and xm["kind"] == "bad" and "still runs" in xm["text"]
+              and "spotifyUpdate:action:Fix…" in s["settingKinds"] and "spotify" in s["needsYou"] and "sxm" in s["needsYou"],
+              "switched off, its services still running: says so, with Fix… and a dot: " + repr((sp["text"], xm["text"])), failures)
+        for name in ("omarock-spotify", "omarock-soloist", "omarock-sxm"): (fake_units / name).unlink(missing_ok=True)
+        settings_again()
+        sp = note("spotify", lambda n: n["text"].startswith("Off: its"), "Spotify stopped")
+        check(sp == {"text": "Off: its services are stopped. Your accounts and keys are kept.", "kind": ""}
+              and "spotify" not in host.state()["needsYou"],
+              "switched off, its services stopped: says so, nothing needed: " + repr(sp["text"]), failures)
+
+        # The sound output, set up, step by step to playing only into its output.
+        share.mkdir(parents=True, exist_ok=True)
+        (share / "INSTALLED").write_text("harness\n")
+        (share / "omarock-bus.conf").write_text('target.object = "alsa_output.test-speakers"\n')
+        (config / "audio-output").write_text("alsa_output.test-speakers\n")
+        mpd_conf.parent.mkdir(parents=True, exist_ok=True)
+        mpd_conf.write_text('audio_output {\n    type "alsa"\n}\n')
+        steps = [
+            ("mpd doesn't play into", lambda: mpd_conf.write_text(
+                'audio_output {\n    type "pipewire"\n    name "omarock"\n    target "omarock"\n}\n')),
+            ("omarock-guard isn't running", lambda: (fake_units / "omarock-guard").touch()),
+            ("bus isn't running", lambda: (fake_units / "omarock-bus").touch()),
+            (None, lambda: (config / "audio-output").write_text("alsa_output.test-headphones\n")),
+            ("aimed at another output", lambda: (config / "audio-output").write_text("alsa_output.test-speakers\n")),
+            ("Plays only into", None)]
+        seen = []
+        for wanted, then in steps:
+            settings_again()
+            if wanted is None:
+                n = note("sound", lambda n: n["kind"] == "ok", "the sound output fine")
+                seen.append(n["text"])
+            else:
+                n = note("sound", lambda n: wanted in n["text"], wanted)
+                seen.append(n["text"])
+                fine = wanted == "Plays only into"
+                check(wanted in n["text"] and n["kind"] == ("ok" if fine else "bad")
+                      and (("sound" in host.state()["needsYou"]) != fine)
+                      and (("soundUpdate:action:Fix…" in host.state()["settingKinds"]) != fine),
+                      "the sound output: " + n["text"], failures)
+            if then: then()
+    finally:
+        for name in ("omarock-spotify", "omarock-soloist", "omarock-sxm"): (fake_units / name).touch()
+        for name in ("omarock-bus", "omarock-guard"): (fake_units / name).unlink(missing_ok=True)
+        shutil.rmtree(share, ignore_errors=True)
+        (config / "audio-output").unlink(missing_ok=True)
+        mpd_conf.unlink(missing_ok=True)
+        host.call("settings", "{}")
+        host.call("close")
+
+
 def sources_switch_scenario(host, socket_path, failures):
     """The sources beyond local music are opt-in settings, which enable them
     and their buttons. Off: no button, and its service isn't
@@ -8704,6 +8789,7 @@ def main():
                             elif name == "sources-switch": sources_switch_scenario(host, socket_path, failures)
                             elif name == "settings": settings_scenario(host, output, failures)
                             elif name == "held-enter": held_enter_scenario(host, failures)
+                            elif name == "services": services_scenario(host, failures)
                             elif name == "setup": setup_scenario(host, output, failures)
                             elif name == "apple-idle": apple_idle_scenario(host, socket_path, failures)
                             elif name == "heard": heard_scenario(host, socket_path, failures)

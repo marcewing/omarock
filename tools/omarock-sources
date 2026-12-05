@@ -3,8 +3,11 @@
 # and switching one's services off and on. It reads files and asks systemd;
 # it never shows a key or a login.
 #
-#   omarock-sources state          JSON: each piece set up or not, its services
-#                                  on or off and up to date with this clone,
+#   omarock-sources state          JSON: each piece set up or not, each of its
+#                                  services running and starting with the
+#                                  session or not, up to date with this clone,
+#                                  the sound output's checks (mpd plays into
+#                                  the bus alone, its output the one pinned),
 #                                  and how the last ./install run went
 #   omarock-sources stop SOURCE    a source switched off: its services stop, and
 #                                  don't start with the session; its accounts
@@ -48,7 +51,15 @@ up_to_date() {  # DIR (spotify, sxm, audio)
   git -C "$repo" diff --quiet "$c" HEAD -- "${paths[@]}" 2>/dev/null
 }
 enabled() { systemctl --user is-enabled --quiet "$1" 2>/dev/null; }
+active() { systemctl --user is-active --quiet "$1" 2>/dev/null; }
 bool() { if "$@" >/dev/null 2>&1; then echo true; else echo false; fi; }
+# UNIT...: each one running (active) or not, and starting with the session
+# (enabled) or not: {"UNIT": {"active": BOOL, "enabled": BOOL}, ...}.
+units() {
+  local u out=""
+  for u; do out+="${out:+,}\"$u\":{\"active\":$(bool active "$u"),\"enabled\":$(bool enabled "$u")}"; done
+  echo "{$out}"
+}
 
 # Soloist, Spotify's player, read without running it (tools/update-soloist):
 # {days (since built; -1 none), checked (with omarock's shim, so its unit
@@ -69,6 +80,26 @@ soloist() {
 
 apple_set_up() { [[ -s $config/apple.json || -s $config/bridge-token ]]; }
 bus_output() { grep -o 'target.object = "[^"]*"' "$share/audio/omarock-bus.conf" 2>/dev/null | cut -d'"' -f2; }
+# mpd plays into the bus alone: mpd.conf (where ./install finds it) has one
+# audio_output, omarock's, aimed at the bus.
+mpd_into_bus() {
+  local f
+  for f in "${XDG_CONFIG_HOME:-$HOME/.config}/mpd/mpd.conf" "$HOME/.mpdconf" "$HOME/.mpd/mpd.conf"; do
+    [[ -f $f ]] || continue
+    awk '/^[[:space:]]*audio_output([[:space:]{]|$)/ { n++ } /^[[:space:]]*target[[:space:]]+"omarock"/ { t++ }
+      END { exit !(n == 1 && t >= 1) }' "$f"
+    return
+  done
+  return 1
+}
+# The bus's output is the one tools/install-audio pinned it to (its record):
+# otherwise omarock-guard keeps the bus silent. A bus installed before the
+# record goes by its own word.
+pinned() {
+  local pin
+  pin=$(cat "$config/audio-output" 2>/dev/null) || return 0
+  [[ -z $pin || $pin == "$(bus_output)" ]]
+}
 
 # When process PID started (clock ticks after boot, field 22 of its stat):
 # with its pid, that names the process, not a later one given the same pid.
@@ -100,12 +131,16 @@ case ${1:-} in
       --argjson apple "$(bool apple_set_up)" \
       --argjson bus "$(bool test -f "$share/audio/omarock-bus.conf")" --argjson busCurrent "$(bool up_to_date audio)" \
       --arg output "$(bus_output)" \
+      --argjson spotifyUnits "$(units omarock-soloist omarock-spotify)" --argjson sxmUnits "$(units omarock-sxm)" \
+      --argjson soundUnits "$(units omarock-bus omarock-guard)" \
+      --argjson mpdIntoBus "$(bool mpd_into_bus)" --argjson pinned "$(bool pinned)" \
       'input as $flow | input as $soloist | {
         local: { setUp: $mpd },
-        spotify: { setUp: $spotify, upToDate: $spotifyCurrent, running: $spotifyOn, soloistDays: $soloist.days, soloist: $soloist },
-        siriusxm: { setUp: $sxm, upToDate: $sxmCurrent, running: $sxmOn },
+        spotify: { setUp: $spotify, upToDate: $spotifyCurrent, running: $spotifyOn, units: $spotifyUnits,
+          soloistDays: $soloist.days, soloist: $soloist },
+        siriusxm: { setUp: $sxm, upToDate: $sxmCurrent, running: $sxmOn, units: $sxmUnits },
         "apple-music": { setUp: $apple },
-        sound: { setUp: $bus, upToDate: $busCurrent, output: $output },
+        sound: { setUp: $bus, upToDate: $busCurrent, output: $output, units: $soundUnits, mpd: $mpdIntoBus, pinned: $pinned },
         flow: $flow }'
     ;;
   stop)

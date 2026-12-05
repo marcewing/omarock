@@ -200,6 +200,17 @@ mpd with mpd's `null` output, or a private PipeWire.
 - **Opt-in sources.** A source's switch (`spotify`, `appleMusic`, `siriusXM`,
   `radio`) gives it a button and lets omarock talk to its service; switched off,
   omarock doesn't contact it.
+- **What the settings say of services comes from systemd.**
+  `tools/omarock-sources state` gives each of a source's units, running
+  (is-active) and starting with the session (is-enabled), and for the sound
+  output, whether mpd.conf has omarock's output alone and the bus is aimed
+  at the output `tools/install-audio` pinned. A source switched off says its
+  services are stopped only when none runs or starts; otherwise (a setup
+  that stopped short, a switch saved by hand) it needs you: a Fix… and a dot
+  (`Panel.needsYou`). The sound output says it plays only into its output
+  only when mpd plays into the bus alone, the bus and omarock-guard run, and
+  the pin holds (`Panel.soundProblem`). `--only services`, with
+  `fake-systemctl`'s units in `$HOME/.fake-systemd`.
 - **Nothing private where other accounts can see it.** Any account on the
   machine can read every process's command line (`ps`), so keys, tokens, the
   pairing code, the Apple Music stream's address (it has a secret in it) and

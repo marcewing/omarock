@@ -314,7 +314,8 @@ Panel {
   readonly property string sourcesTool: decodeURIComponent(String(Qt.resolvedUrl("tools/omarock-sources")).replace(/^file:\/\//, ""))
   readonly property string installPath: decodeURIComponent(String(Qt.resolvedUrl("install")).replace(/^file:\/\//, ""))
   // Each piece as the settings show it (Settings.shown): set up or not, an
-  // update waiting, and what's wrong while it's switched on. Until
+  // update waiting, and what's wrong while it's switched on (or its services
+  // still running while it's off). Until
   // omarock-sources answers, a source switched on counts as set up.
   readonly property var settingStates: {
     var s = root.sourcesState || {}
@@ -338,14 +339,16 @@ Panel {
           : solo.why === "unchecked" ? "Soloist, Spotify's player, hasn't been checked with omarock yet, so it doesn't start: Update… checks it"
           : false,
         signedIn: !!spotify.health.web && spotify.health.web.signedIn === true,
-        attention: !root.spotifyEnabled || !spotify.healthKnown ? ""
+        attention: !root.spotifyEnabled ? (root.servicesOn(sp) ? "Off, but its services still run, and start with the session: switch it on, then off, to stop them" : "")
+          : !spotify.healthKnown ? ""
           : !spotify.reachable ? "Can't reach omarock-spotify"
           : soloist.loggedIn === false ? "Soloist isn't signed in to your account" : ""
       },
       sxm: {
         setUp: xm ? xm.setUp : root.sxmEnabled,
         update: !!xm && xm.setUp && !xm.upToDate,
-        attention: !root.sxmEnabled || !sxm.healthKnown ? ""
+        attention: !root.sxmEnabled ? (root.servicesOn(xm) ? "Off, but omarock-sxm still runs, and starts with the session: switch it on, then off, to stop it" : "")
+          : !sxm.healthKnown ? ""
           : !sxm.available || sxm.lastError !== "" ? (sxm.lastError || "Can't reach omarock-sxm") : ""
       },
       apple: {
@@ -366,8 +369,28 @@ Panel {
           : apple.health && apple.health.icecast === "exposed" ? "Your own icecast.xml on the Mac has Icecast listening beyond the Mac itself, so the bridge doesn't start it: give each listen-socket a bind-address of 127.0.0.1, or delete icecast.xml and the bridge writes its own"
           : !apple.healthAuthorized ? "The bridge can't use Apple Music yet" : ""
       },
-      sound: { setUp: !!so && so.setUp, update: !!so && so.setUp && !so.upToDate, attention: "" }
+      sound: { setUp: !!so && so.setUp, update: !!so && so.setUp && !so.upToDate, attention: !so || !so.setUp ? "" : root.soundProblem(so) }
     }
+  }
+  // Whether any of a source's services runs, or starts with the session, as
+  // omarock-sources last said (each unit's is-active and is-enabled); null
+  // before it has, and while a switch is changing them.
+  function servicesOn(state) {
+    if (!state || !state.units || settingWriter.running || sourceSwitcher.running || sourceSwitcher.queue.length > 0) return null
+    return Object.keys(state.units).some(function(u) { return state.units[u].active || state.units[u].enabled })
+  }
+  // What keeps omarock's sound output from playing only into the output it
+  // was set up with (omarock-sources' checks, as tools/omarock-doctor's), or
+  // "": mpd not into the bus alone, the guard or the bus stopped, the bus
+  // aimed elsewhere than the output pinned.
+  function soundProblem(so) {
+    var units = so.units || {}
+    function stopped(u) { return !!units[u] && !units[u].active }
+    return so.mpd === false ? "mpd doesn't play into omarock's bus alone, so it plays wherever mpd.conf says"
+      : stopped("omarock-guard") ? "omarock-guard isn't running, so a link made by hand to another output isn't cut"
+      : stopped("omarock-bus") ? "omarock's bus isn't running, so nothing omarock plays is heard"
+      : so.pinned === false ? "The bus is aimed at another output than the one picked, so omarock-guard keeps it silent"
+      : ""
   }
   // What each source needs from you (a Fix or an Update in the settings),
   // by the header's source names: the dots on its button and the gear.
@@ -411,12 +434,14 @@ Panel {
         return note("Its setup didn't finish. Set up carries on where it stopped.", "bad")
       return null
     }
-    // flowNote, else for one set up: off, what's wrong, else how it's doing.
+    // flowNote, else for one set up: what's wrong, else off, else how it's
+    // doing. Off says its services are stopped only once systemd has said so.
     function sourceNote(piece, state, on, off, fine) {
       return flowNote(piece, state.setUp) || (!state.setUp ? note("")
-        : !on ? note(off) : state.attention !== "" ? note(state.attention, "bad") : fine)
+        : state.attention !== "" ? note(state.attention, "bad") : !on ? note(off) : fine)
     }
-    var output = root.sourcesState && root.sourcesState.sound ? root.sourcesState.sound.output : ""
+    var src = root.sourcesState || {}
+    var output = src.sound ? src.sound.output : ""
     return {
       localSetUp: flowNote("local", states.local.setUp) || note(""),
       radio: !root.radioEnabled ? note("Off")
@@ -430,12 +455,12 @@ Panel {
           : radio.localMade > 0 ? " · " + root.countText(radio.local.length, "station") : ""), "ok")
         : note(""),
       spotify: sourceNote("spotify", states.spotify, root.spotifyEnabled,
-        "Off: its services are stopped. Your accounts and keys are kept.",
+        (root.servicesOn(src.spotify) === false ? "Off: its services are stopped." : "Off.") + " Your accounts and keys are kept.",
         !spotify.healthKnown ? note("Checking…")
           : spotify.healthAuthorized ? note("Runs, and is signed in", "ok")
           : note("Not signed in for search and your library: Sign in, below", "bad")),
       siriusXM: sourceNote("siriusxm", states.sxm, root.sxmEnabled,
-        "Off: omarock-sxm is stopped. Your login is kept.",
+        (root.servicesOn(src.siriusxm) === false ? "Off: omarock-sxm is stopped." : "Off.") + " Your login is kept.",
         !sxm.healthKnown ? note("Checking…") : note("omarock-sxm runs, and is signed in", "ok")),
       appleMusic: sourceNote("apple-music", states.apple, root.appleEnabled,
         "Off: it's gone from the panel. The bridge's address and token are kept.",
