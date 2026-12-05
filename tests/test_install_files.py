@@ -638,6 +638,19 @@ def mpd_proxy(tmp):
     r = h.sh("un_mpd", answers="Take these out too=n\n")
     check("--uninstall lists it among omarock's changes to mpd", str(drop) in r.stdout.replace("~", str(h.home)),
           r.stdout + r.stderr)
+    # An mpd still running with a proxy from before the drop-in: a restart.
+    mpd = subprocess.Popen(["sleep", "60"], env=dict(os.environ, all_proxy="http://proxy.invalid:3128"),
+                           preexec_fn=lambda: os.umask(0o077))
+    try:
+        h.sys("mpd.MainPID", str(mpd.pid))
+        (h.home / "systemctl.log").unlink()
+        r = h.sh("step_mpd", answers="Keep that as your music folder?=y\nRestart mpd to use its new config?=y\n")
+        check("step_mpd: an mpd still running with a proxy in its environment is restarted (the proxy never shown)",
+              "still has a proxy" in r.stdout and "--user restart mpd" in h.log("systemctl.log")
+              and "proxy.invalid" not in r.stdout + r.stderr, r.stdout + r.stderr)
+    finally:
+        mpd.kill()
+        mpd.wait()
 
 
 def mpd_backoff(tmp):
