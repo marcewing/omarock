@@ -88,8 +88,14 @@ below.
   to it.
 - **A crash:** mpd's own unit has `Restart=no`, so a crashed mpd stays down.
   `./install` offers a drop-in, `mpd.service.d/restart.conf` (`Restart=on-failure`,
-  `RestartSec=2`). With `restore_paused "yes"` in mpd.conf it comes back paused,
-  not playing from its last saved state, which can be minutes old.
+  `RestartSec=2`, then longer each time it keeps crashing, up to 5 minutes). With
+  `restore_paused "yes"` in mpd.conf it comes back paused, not playing from its
+  last saved state, which can be minutes old.
+- **Proxies:** mpd fetches its streams with curl, which follows `http_proxy`,
+  `all_proxy` and the like in mpd's environment, and the Apple Music stream's
+  address has a secret in it. `./install` offers `mpd.service.d/no-proxy.conf`
+  (`UnsetEnvironment=` of them all, then a restart of mpd); the doctor says when
+  mpd's environment still names a proxy.
 - **Covers** are image files in each album's folder (`cover.jpg` and the like).
   Embedded art isn't shown.
 

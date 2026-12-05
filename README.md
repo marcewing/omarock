@@ -188,6 +188,16 @@ find ~/.config/mpd ~/.local/share/mpd ~/.local/state/mpd -xdev \( -type d -o -ty
   -user "$USER" -perm /077 -exec chmod go= {} +
 ```
 
+mpd fetches the streams it plays (the radio, SiriusXM, and the Mac's stream for
+Apple Music, whose address has a secret in it) through any proxy your
+environment names. A drop-in has mpd connect to them itself:
+
+```ini
+# ~/.config/systemd/user/mpd.service.d/no-proxy.conf
+[Service]
+UnsetEnvironment=http_proxy HTTP_PROXY https_proxy HTTPS_PROXY all_proxy ALL_PROXY
+```
+
 omarock talks to mpd over a unix socket, and mpd should listen only there. mpd
 has no logins, so whoever can reach a TCP port of mpd's can read the queue (with
 Apple Music, the private address of the Mac's stream) and change what plays: on
@@ -223,13 +233,16 @@ mpd scans your music the first time it starts. After you add music later, run
 `mpc update`.
 
 **After a crash,** mpd's own unit leaves it down. A drop-in brings it back
-(paused, with `restore_paused`):
+(paused, with `restore_paused`), waiting longer each time it keeps crashing, up
+to 5 minutes:
 
 ```ini
 # ~/.config/systemd/user/mpd.service.d/restart.conf
 [Service]
 Restart=on-failure
 RestartSec=2
+RestartSteps=5
+RestartMaxDelaySec=5min
 ```
 
 Then `systemctl --user daemon-reload`.
@@ -245,10 +258,15 @@ PartOf=mpd.service
 [Service]
 Restart=always
 RestartSec=3
+RestartSteps=5
+RestartMaxDelaySec=5min
 ```
 
 It also looks for mpd on TCP unless it's told where mpd is (it doesn't read
-`MPD_HOST`), so a second drop-in gives it the socket:
+`MPD_HOST`), so a second drop-in gives it the socket. Its command line takes the
+place of mpd-mpris's own, and of one in any drop-in systemd reads before it (by
+name); one read after it (`override.conf`, from `systemctl --user edit`) takes its
+place in turn:
 
 ```ini
 # ~/.config/systemd/user/mpd-mpris.service.d/mpd-socket.conf

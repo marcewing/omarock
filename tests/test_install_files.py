@@ -42,8 +42,8 @@ failures = []
 NAMES = ["ok", "bad", "note", "matches", "replace_file", "write_private", "edit_settings",
          "settings_unreadable", "dropin_at", "put_dropin", "conf_value", "set_conf_value", "key_out",
          "mpd_dirs", "open_to_others", "own_private", "mpd_tcp", "mpd_socket_undo", "mpd_conf_undo",
-         "mpris_unsocketed", "mpris_socket", "sweep_pairing_rules", "cleanup_firewall", "soloist_offer",
-         "step_soloist"]
+         "older_dropin", "mpris_yours", "mpris_unsocketed", "mpris_socket", "sweep_pairing_rules",
+         "cleanup_firewall", "soloist_offer", "step_soloist"]
 ACL = "system.posix_acl_access"
 
 STUBS = {
@@ -613,6 +613,101 @@ def mpd_folder(tmp):
           and "update" not in h.log("mpc.log") and '"~/Music"' in conf.read_text(), r.stdout + r.stderr)
 
 
+def mpd_proxy(tmp):
+    """Proxies out of mpd's environment: the Mac's stream's address has a secret."""
+    h = Home(tmp, "mpd-proxy")
+    conf, units, sock = mpd_home(h)
+    h.sys("mpd.UnsetEnvironment", "")
+    r = h.sh("step_mpd", answers="Keep that as your music folder?=y\nKeep mpd's streams off proxies?=y\n"
+                                 "Restart mpd to use its new config?=y\n")
+    drop = units / "mpd.service.d/no-proxy.conf"
+    text = drop.read_text() if drop.exists() else ""
+    check("step_mpd: a drop-in takes every proxy variable curl follows out of mpd's environment, then mpd restarts",
+          r.returncode == 0 and text.startswith("# omarock:")
+          and set(re.search(r"^UnsetEnvironment=(.*)$", text, re.M).group(1).split()) ==
+          {"http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"}
+          and "--user restart mpd" in h.log("systemctl.log"), r.stdout + r.stderr + text)
+    h.sys("mpd.UnsetEnvironment", "http_proxy HTTP_PROXY https_proxy HTTPS_PROXY all_proxy ALL_PROXY")
+    (h.home / "systemctl.log").unlink()
+    r = h.sh("step_mpd", answers="Keep that as your music folder?=y\n")
+    ran = commands(h)
+    check("step_mpd: and once it's there, isn't asked again", r.returncode == 0 and ran == [],
+          f"rc={r.returncode} {ran} " + r.stdout + r.stderr)
+    r = h.sh("un_mpd", answers="Take these out too=n\n")
+    check("--uninstall lists it among omarock's changes to mpd", str(drop) in r.stdout.replace("~", str(h.home)),
+          r.stdout + r.stderr)
+
+
+def mpd_backoff(tmp):
+    """omarock's crash drop-ins back off, and ones from before are updated."""
+    h = Home(tmp, "mpd-backoff")
+    conf, units, sock = mpd_home(h)
+    h.sys("mpd.Restart", "no")
+    follow = units / "mpd-mpris.service.d/follow-mpd.conf"
+    follow.write_text("# omarock: follow mpd, and come back after it restarts\n[Unit]\nPartOf=mpd.service\n\n"
+                      "[Service]\nRestart=always\nRestartSec=3\n")
+    r = h.sh("step_mpd", answers="Keep that as your music folder?=y\nBring mpd back after a crash?=y\n"
+                                 "Update mpd-mpris's drop-in?=y\n")
+    restart = units / "mpd.service.d/restart.conf"
+    ok_backoff = lambda t: "RestartSteps=5" in t and "RestartMaxDelaySec=5min" in t
+    check("step_mpd: mpd's crash drop-in waits longer each time mpd keeps crashing",
+          restart.exists() and ok_backoff(restart.read_text()) and "Restart=on-failure" in restart.read_text(),
+          r.stdout + r.stderr)
+    check("step_mpd: mpd-mpris's drop-in from before is updated to wait longer too",
+          ok_backoff(follow.read_text()) and "PartOf=mpd.service" in follow.read_text(), r.stdout + r.stderr)
+    h.sys("mpd.Restart", "on-failure")
+    (h.home / "systemctl.log").unlink()
+    r = h.sh("step_mpd", answers="Keep that as your music folder?=y\n")
+    ran = commands(h)
+    check("step_mpd: then nothing is asked or run again", r.returncode == 0 and ran == [],
+          f"rc={r.returncode} {ran} " + r.stdout + r.stderr)
+
+
+def mpris_command_line(tmp):
+    """mpd-mpris's command line of yours: named, never silently replaced, and one
+    that wins over omarock's is said."""
+    h = Home(tmp, "mpris-later")
+    conf, units, sock = mpd_home(h)
+    mpris = units / "mpd-mpris.service.d"
+    (mpris / "mpd-socket.conf").unlink()
+    (mpris / "override.conf").write_text("[Service]\nExecStart=\nExecStart=mpd-mpris -instance-name mine\n")
+    h.sys("mpd-mpris.DropInPaths", f"{mpris}/follow-mpd.conf {mpris}/override.conf")
+    h.sys("mpd-mpris.ExecStart", "{ path=/usr/bin/mpd-mpris ; argv[]=mpd-mpris -instance-name mine ; ignore_errors=no }")
+    r = h.sh("step_mpd", answers="Keep that as your music folder?=y\nGive mpd-mpris the socket?=y\n")
+    check("step_mpd: a command line of yours that systemd reads after omarock's drop-in: said, and nothing written",
+          not (mpris / "mpd-socket.conf").exists() and "override.conf" in r.stdout and "-network unix" in r.stdout
+          and "Give mpd-mpris the socket?" not in r.stderr, r.stdout + r.stderr)
+
+    # One read before it: named, and replaced only on a yes.
+    h = Home(tmp, "mpris-earlier")
+    conf, units, sock = mpd_home(h)
+    mpris = units / "mpd-mpris.service.d"
+    (mpris / "mpd-socket.conf").unlink()
+    (mpris / "local.conf").write_text("[Service]\nExecStart=\nExecStart=mpd-mpris -instance-name mine\n")
+    h.sys("mpd-mpris.DropInPaths", f"{mpris}/follow-mpd.conf {mpris}/local.conf")
+    h.sys("mpd-mpris.ExecStart", "{ path=/usr/bin/mpd-mpris ; argv[]=mpd-mpris -instance-name mine ; ignore_errors=no }")
+    r = h.sh("step_mpd", answers="Keep that as your music folder?=y\nGive mpd-mpris the socket?=n\n")
+    check("step_mpd: a command line of yours that omarock's drop-in would take the place of is named before it asks",
+          "local.conf (yours)" in flat(r.stdout) and "Give mpd-mpris the socket?" in r.stderr
+          and not (mpris / "mpd-socket.conf").exists(), r.stdout + r.stderr)
+
+    # And one that wins anyway (systemd still runs it after the reload): said, not "wrote".
+    h = Home(tmp, "mpris-wins")
+    conf, units, sock = mpd_home(h)
+    mpris = units / "mpd-mpris.service.d"
+    (mpris / "mpd-socket.conf").unlink()
+    h.sys("mpd-mpris.ExecStart", "{ path=/usr/bin/mpd-mpris ; argv[]=mpd-mpris -instance-name mine ; ignore_errors=no }")
+    r = h.sh("mpd_socket=" + str(sock) + "; mpris_socket; echo rc=$?")
+    check("mpris_socket: when mpd-mpris still runs without the socket after the reload, it says so",
+          "rc=1" in r.stdout and "still doesn't run with the socket" in r.stdout, r.stdout + r.stderr)
+    h.sys("mpd-mpris.DropInPaths", f"{mpris}/follow-mpd.conf {mpris}/override.conf")
+    (mpris / "override.conf").write_text("[Service]\nExecStart=\nExecStart=mpd-mpris -instance-name mine\n")
+    r = h.sh("mpd_socket=" + str(sock) + "; mpris_patched_conf; echo rc=$?")
+    check("mpris_patched_conf: not written when a drop-in of yours read after it would win",
+          "rc=1" in r.stdout and not (mpris / "omarock-mpris.conf").exists() and "override.conf" in r.stdout,
+          r.stdout + r.stderr)
+
+
 def main():
     text = INSTALL.read_text()
     found = set(re.findall(r"^([a-z_]+)\(\)", text, re.M))
@@ -626,6 +721,9 @@ def main():
         private_walk(tmp)
         mpd_done(tmp)
         mpd_folder(tmp)
+        mpd_proxy(tmp)
+        mpd_backoff(tmp)
+        mpris_command_line(tmp)
     print(f"{len(failures)} failure(s)")
     sys.exit(1 if failures else 0)
 

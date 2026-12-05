@@ -273,7 +273,10 @@ mpd with mpd's `null` output, or a private PipeWire.
   - A drop-in of omarock's starts `# omarock:`. One of yours with the same
     name stays, and omarock's goes beside it as `omarock-NAME.conf`; only
     omarock's are replaced (swapped in, as above, so one of yours put there
-    meanwhile stays) or taken out.
+    meanwhile stays) or taken out. Where yours and omarock's set the same
+    thing (mpd-mpris's command line), the one systemd reads last, by name,
+    wins: `./install` names a file of yours omarock's takes the place of, and
+    writes nothing when one of yours is read after it.
   - Making files yours alone is a walk that never follows a link (`chmod -R`
     follows one named to it), and changes only folders, and files with no
     other link, that are yours: a file with another name elsewhere (a hard

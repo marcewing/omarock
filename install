@@ -526,6 +526,19 @@ mpd_dirs() {  # CONF
     kept=$p
   done
 }
+# The proxy variables curl follows; mpd's unit takes them all out of its
+# environment, or the running mpd has one (only names are looked at).
+proxy_vars="http_proxy HTTP_PROXY https_proxy HTTPS_PROXY all_proxy ALL_PROXY"
+mpd_unproxied() {
+  local have v
+  have=" $(systemctl --user show mpd -p UnsetEnvironment --value 2>/dev/null) "
+  for v in $proxy_vars; do [[ $have == *" $v "* ]] || return 1; done
+}
+mpd_proxied() {
+  local pid
+  pid=$(systemctl --user show mpd -p MainPID --value 2>/dev/null)
+  [[ ${pid:-0} != 0 ]] && tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | cut -d= -f1 | matches -ixE '(http|https|all)_proxy'
+}
 # mpd's umask, as its unit sets it, or as the running mpd has it.
 mpd_umask() { systemctl --user show mpd -p UMask --value 2>/dev/null; }
 mpd_running_umask() {
@@ -590,6 +603,12 @@ declare -A done_=()
 
 # ---- 1. mpd ----
 
+# A service that keeps failing comes back later each time, up to 5 minutes
+# (systemd 254), not every few seconds for ever.
+backoff=$'RestartSteps=5\nRestartMaxDelaySec=5min\n'
+older_dropin() {  # FILE: a drop-in of omarock's that restarts without that
+  [[ ! -L $1 && -f $1 ]] && head -n 1 -- "$1" | matches '^# omarock:' && ! grep -q '^RestartMaxDelaySec=' "$1"
+}
 # Where omarock's drop-in NAME goes in DIR: NAME, or omarock-NAME beside it
 # when a file of yours already has that name (each of omarock's starts
 # "# omarock:"), so yours is never written over, nor later taken out with
@@ -617,22 +636,55 @@ mpris_exec() {  # BINARY: mpd-mpris's ExecStart line, on omarock's socket
   printf 'ExecStart=%s -no-instance -network unix -host "%s"\n' "$1" "${mpd_socket//%/%%}"
 }
 mpris_patched_conf() {  # the patched build's drop-in
+  local later
+  later=$(mpris_yours omarock-mpris.conf)
+  if [[ -n $later ]]; then
+    bad "$(paste -sd' ' <<<"$later") sets mpd-mpris's command line, and systemd reads it after omarock's drop-in, so the patched build wouldn't run: put its path there, or take that line out"
+    return 1
+  fi
   { printf '# omarock: mpd-mpris, patched (patches/README.md)\n[Service]\nExecStart=\n'
     mpris_exec '%h/.local/lib/omarock-mpris/mpd-mpris'; } | put_dropin "$units/mpd-mpris.service.d/omarock-mpris.conf"
 }
+# The files of yours (not omarock's, not Arch's) that set mpd-mpris's command
+# line: a unit of your own, then drop-ins, in the order systemd reads them,
+# each one's taking the place of the one before. With NAME (one of omarock's
+# drop-ins), only the drop-ins systemd reads after it: theirs wins.
+mpris_yours() {  # [NAME]
+  local LC_ALL=C frag f
+  frag=$(systemctl --user show mpd-mpris -p FragmentPath --value 2>/dev/null)
+  [[ -z ${1:-} && $frag == /* && $frag != /usr/lib/* ]] && grep -qs '^ExecStart=.' "$frag" && echo "$frag"
+  for f in $(systemctl --user show mpd-mpris -p DropInPaths --value 2>/dev/null); do
+    [[ -z ${1:-} || ${f##*/} > $1 ]] || continue
+    head -n 1 -- "$f" 2>/dev/null | matches '^# omarock:' && continue
+    grep -qs '^ExecStart=.' "$f" && echo "$f"
+  done
+}
+# What systemd runs for mpd-mpris (its command line), when it says.
+mpris_argv() {
+  systemctl --user show mpd-mpris -p ExecStart --value 2>/dev/null | sed -n 's/.*argv\[\]=\([^;]*\) ;.*/\1/p' | head -1
+}
+# mpd-mpris left looking for mpd on TCP: omarock's drop-ins without the
+# socket, or what systemd runs without it.
 mpris_unsocketed() {
-  local d=$units/mpd-mpris.service.d want
+  local d=$units/mpd-mpris.service.d want argv
   want=$(mpris_exec x | cut -d' ' -f2-)
+  argv=$(mpris_argv)
   ! grep -qsF -- "$want" "$(dropin_at "$d" mpd-socket.conf)" \
-    || { [[ -f $d/omarock-mpris.conf ]] && ! grep -qF -- "$want" "$d/omarock-mpris.conf"; }
+    || { [[ -f $d/omarock-mpris.conf ]] && ! grep -qF -- "$want" "$d/omarock-mpris.conf"; } \
+    || [[ -n $argv && " $argv " != *" -network unix -host $mpd_socket "* ]]
 }
 mpris_socket() {
-  local d=$units/mpd-mpris.service.d f
+  local d=$units/mpd-mpris.service.d f later
   f=$(dropin_at "$d" mpd-socket.conf)
   { printf '# omarock: mpd-mpris finds mpd on its socket\n[Service]\nExecStart=\n'; mpris_exec mpd-mpris; } | put_dropin "$f" || return 1
   ok "wrote $f"
   if [[ -f $d/omarock-mpris.conf ]]; then mpris_patched_conf && ok "wrote $d/omarock-mpris.conf"; fi
   run systemctl --user daemon-reload
+  if mpris_unsocketed; then
+    later=$(mpris_yours "${f##*/}" | paste -sd' ' -)
+    bad "mpd-mpris still doesn't run with the socket: a file of yours sets its command line after omarock's${later:+ ($later)}"
+    return 1
+  fi
   if active mpd-mpris; then run systemctl --user restart mpd-mpris; fi
   return 0
 }
@@ -824,6 +876,24 @@ step_mpd() {
       changed=true
     fi
   fi
+  # Proxies: mpd fetches its streams with curl, which goes through any proxy
+  # its environment names, and the Mac's stream's address has a secret in it.
+  # A drop-in takes them out of mpd's environment.
+  if ! mpd_unproxied; then
+    explain "mpd fetches the streams it plays (the radio, SiriusXM, and the Mac's stream for Apple Music, whose address has a secret in it) through any proxy your environment names (http_proxy, all_proxy and the like). A drop-in ($(dropin_at "$dropin_dir" no-proxy.conf)) has mpd connect to them itself."
+    if confirm "Keep mpd's streams off proxies?"; then
+      f=$(dropin_at "$dropin_dir" no-proxy.conf)
+      printf '# omarock: mpd connects to its streams itself, never through a proxy\n[Service]\nUnsetEnvironment=%s\n' "$proxy_vars" \
+        | put_dropin "$f" && ok "wrote $f"
+      run systemctl --user daemon-reload
+      changed=true
+    else
+      note "mpd goes through a proxy whenever your environment names one"
+    fi
+  elif ! $changed && mpd_proxied; then
+    note "mpd still has a proxy in its environment, from before: a restart ends that"
+    changed=true
+  fi
   mkdir -p -m 700 ~/.local/share/mpd && mkdir -p -m 700 ~/.local/share/mpd/playlists ~/.local/state/mpd
 
   # Running, and answering on the socket.
@@ -868,34 +938,55 @@ step_mpd() {
     fi
   fi
 
-  # A crash: mpd's own unit leaves it down; a drop-in brings it back.
-  if [[ $(systemctl --user show mpd -p Restart --value 2>/dev/null) == no ]]; then
-    explain "If mpd crashes, it stays down until you start it again. A drop-in ($(dropin_at "$dropin_dir" restart.conf)) brings it back$([[ $(conf_value "$conf" restore_paused) == yes ]] && echo ", paused")."
+  # A crash: mpd's own unit leaves it down; a drop-in brings it back, waiting
+  # longer each time it keeps crashing. One of omarock's from before, which
+  # waits 2 s however often, is updated.
+  f=$(dropin_at "$dropin_dir" restart.conf)
+  if [[ $(systemctl --user show mpd -p Restart --value 2>/dev/null) == no ]] || older_dropin "$f"; then
+    if older_dropin "$f"; then
+      explain "omarock's drop-in ($f) brings mpd back 2 s after a crash, however often it crashes. Its new version waits longer each time mpd keeps crashing, up to 5 minutes."
+    else
+      explain "If mpd crashes, it stays down until you start it again. A drop-in ($f) brings it back$([[ $(conf_value "$conf" restore_paused) == yes ]] && echo ", paused"), waiting longer each time it keeps crashing (up to 5 minutes)."
+    fi
     if confirm "Bring mpd back after a crash?"; then
-      f=$(dropin_at "$dropin_dir" restart.conf)
-      printf '# omarock: bring mpd back if it crashes\n[Service]\nRestart=on-failure\nRestartSec=2\n' | put_dropin "$f" \
+      printf '# omarock: bring mpd back if it crashes\n[Service]\nRestart=on-failure\nRestartSec=2\n%s' "$backoff" | put_dropin "$f" \
         && ok "wrote $f"
       run systemctl --user daemon-reload
     fi
   fi
 
   # The media keys: mpd-mpris exits whenever mpd restarts, and its unit
-  # doesn't bring it back; a drop-in does.
+  # doesn't bring it back; a drop-in does (and one of omarock's from before,
+  # which tries every 3 s for ever, is updated).
   local mpris_dir=$units/mpd-mpris.service.d
-  if [[ ! -e $mpris_dir/follow-mpd.conf && ! -L $mpris_dir/follow-mpd.conf ]]; then
-    explain "mpd-mpris passes the media keys to mpd. It exits whenever mpd restarts and stays down; a drop-in ($mpris_dir/follow-mpd.conf) brings it back."
-    if confirm "Add it?"; then
-      printf '# omarock: follow mpd, and come back after it restarts\n[Unit]\nPartOf=mpd.service\n\n[Service]\nRestart=always\nRestartSec=3\n' \
+  if [[ ! -e $mpris_dir/follow-mpd.conf && ! -L $mpris_dir/follow-mpd.conf ]] || older_dropin "$mpris_dir/follow-mpd.conf"; then
+    if older_dropin "$mpris_dir/follow-mpd.conf"; then
+      explain "omarock's drop-in ($mpris_dir/follow-mpd.conf) brings mpd-mpris back 3 s after it stops, however often. Its new version waits longer each time it keeps failing, up to 5 minutes."
+    else
+      explain "mpd-mpris passes the media keys to mpd. It exits whenever mpd restarts and stays down; a drop-in ($mpris_dir/follow-mpd.conf) brings it back."
+    fi
+    if confirm "$(older_dropin "$mpris_dir/follow-mpd.conf" && echo "Update mpd-mpris's drop-in?" || echo "Add it?")"; then
+      printf '# omarock: follow mpd, and come back after it restarts\n[Unit]\nPartOf=mpd.service\n\n[Service]\nRestart=always\nRestartSec=3\n%s' "$backoff" \
         | put_dropin "$mpris_dir/follow-mpd.conf" && ok "wrote $mpris_dir/follow-mpd.conf"
       run systemctl --user daemon-reload
     fi
   fi
   if mpris_unsocketed; then
-    explain "mpd-mpris looks for mpd on TCP unless it's told where mpd is. A drop-in ($(dropin_at "$mpris_dir" mpd-socket.conf)) gives it the socket$([[ -f $mpris_dir/omarock-mpris.conf ]] && echo ", and the patched mpd-mpris's (omarock-mpris.conf) does too")."
-    if confirm "Give mpd-mpris the socket?"; then
-      mpris_socket
+    local later yours
+    f=$(dropin_at "$mpris_dir" mpd-socket.conf)
+    later=$(mpris_yours "${f##*/}" | paste -sd' ' -)
+    if [[ -n $later ]]; then
+      note "mpd-mpris runs the command line in $later (yours), which systemd reads after omarock's drop-in would be: for the media keys, give it -network unix -host \"$mpd_socket\" there"
     else
-      note "mpd-mpris reaches mpd only while mpd listens on TCP"
+      yours=$(mpris_yours | paste -sd' ' -)
+      explain "mpd-mpris looks for mpd on TCP unless it's told where mpd is. A drop-in ($f) gives it the socket$([[ -f $mpris_dir/omarock-mpris.conf ]] && echo ", and the patched mpd-mpris's (omarock-mpris.conf) does too"), with its command line:"
+      block "$(mpris_exec mpd-mpris)"
+      [[ -n $yours ]] && explain "That takes the place of the command line in $yours (yours) while omarock is set up."
+      if confirm "Give mpd-mpris the socket?"; then
+        mpris_socket
+      else
+        note "mpd-mpris reaches mpd only while mpd listens on TCP"
+      fi
     fi
   fi
   if ! active mpd-mpris || ! systemctl --user is-enabled --quiet mpd-mpris 2>/dev/null; then
@@ -2229,7 +2320,7 @@ un_mpd() {
   local conf gone dropins=() f envd=${XDG_CONFIG_HOME:-$HOME/.config}/environment.d/omarock-mpd.conf
   conf=$(mpd_conf)
   gone=$([[ -f $conf ]] && mpd_socket_undo "$conf" show)
-  for f in "$units"/mpd.service.d/{,omarock-}{runtime-dir,restart,private}.conf \
+  for f in "$units"/mpd.service.d/{,omarock-}{runtime-dir,restart,private,no-proxy}.conf \
            "$units"/mpd-mpris.service.d/{,omarock-}{follow-mpd,mpd-socket}.conf "$envd"; do
     [[ ! -L $f ]] && head -1 "$f" 2>/dev/null | matches '^# omarock:' && dropins+=("$f")
   done
@@ -2237,7 +2328,7 @@ un_mpd() {
   step "omarock's changes to mpd"
   explain "omarock also set mpd up for itself. Other mpd clients can use these too, so they stay unless you say otherwise."
   if [[ -n $gone ]]; then explain "In $conf, mpd's unix socket (and any TCP address it turned off, back on):"; sed 's/^/    /' <<<"$gone"; fi
-  if ((${#dropins[@]})); then explain "Drop-ins (the socket's folder, mpd coming back after a crash, mpd writing its files for you alone, mpd-mpris following mpd and finding it on the socket), and MPD_HOST for other clients:"; listing "${dropins[@]}"; fi
+  if ((${#dropins[@]})); then explain "Drop-ins (the socket's folder, mpd coming back after a crash, mpd writing its files for you alone, mpd connecting to its streams itself, mpd-mpris following mpd and finding it on the socket), and MPD_HOST for other clients:"; listing "${dropins[@]}"; fi
   # What a yes opens, said before it's asked.
   local opens=""
   if [[ -n $gone ]]; then

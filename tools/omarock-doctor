@@ -170,6 +170,11 @@ if ((${#open[@]})); then
 elif [[ -n $mask ]] && (((8#$mask & 8#077) == 8#077)); then
   ok "mpd's files are yours alone"
 fi
+# mpd fetches its streams with curl, through any proxy its environment names:
+# the Mac's stream's address has a secret in it. Only the names are read.
+if [[ ${pid:-0} != 0 ]] && tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | cut -d= -f1 | matches -ixE '(http|https|all)_proxy'; then
+  note "mpd's environment names a proxy, which would get the addresses of the streams it plays (the Mac's has a secret): ./install offers a drop-in (mpd.service.d/no-proxy.conf), then systemctl --user restart mpd"
+fi
 if active mpd-mpris; then ok "mpd-mpris is running (media keys)"; else note "mpd-mpris isn't running: the media keys won't reach mpd (systemctl --user enable --now mpd-mpris)"; fi
 
 head2 "The plugin"
