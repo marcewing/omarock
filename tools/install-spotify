@@ -18,6 +18,16 @@
 # yet (the shim or the unit changed, or it's new) is checked now: Soloist's
 # unit starts only a build that passed.
 set -euo pipefail
+# stage FILE [MODE]: stdin into FILE, through a new file beside it under a
+# name no one can know ahead (a fixed name could be a link someone put there
+# first), then one rename.
+stage() {
+  local tmp
+  tmp=$(mktemp "$1.XXXXXX") || return 1
+  if cat >"$tmp" && { [[ -z ${2:-} ]] || chmod "$2" "$tmp"; } && mv -T -- "$tmp" "$1"; then return 0; fi
+  rm -f -- "$tmp"
+  return 1
+}
 # What it writes is yours alone: folders 700, files 600.
 umask 077
 start=false
@@ -35,7 +45,7 @@ trap 'rm -rf -- "$work"' EXIT
 install -d "$units"
 install -d -m 700 "$(dirname "$dest")" "$dest"
 for f in omarock-spotify.py soloist_ws.py spotify_web.py spotify_mpris.py; do
-  git -C "$repo" show "$commit:spotify/$f" > "$dest/$f.new" && mv "$dest/$f.new" "$dest/$f"
+  git -C "$repo" show "$commit:spotify/$f" | stage "$dest/$f"
 done
 soloist_changed=false
 # Built the same way each time, so a Soloist restarts only when it changed.
@@ -47,13 +57,11 @@ if ! cmp -s "$work/omarock-soloist-shim.so" "$dest/omarock-soloist-shim.so"; the
 fi
 # Its name before 1.0.5.
 rm -f "$dest/omarock-soloist-key.so"
-echo "$commit" > "$dest/INSTALLED"
+echo "$commit" | stage "$dest/INSTALLED"
 for u in omarock-soloist omarock-spotify; do
-  git -C "$repo" show "$commit:spotify/$u.service" > "$units/$u.service.new"
-  if cmp -s "$units/$u.service.new" "$units/$u.service"; then
-    rm "$units/$u.service.new"
-  else
-    mv "$units/$u.service.new" "$units/$u.service"
+  git -C "$repo" show "$commit:spotify/$u.service" > "$work/$u.service"
+  if ! cmp -s "$work/$u.service" "$units/$u.service"; then
+    stage "$units/$u.service" <"$work/$u.service"
     [[ $u == omarock-soloist ]] && soloist_changed=true
   fi
 done

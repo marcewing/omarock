@@ -20,6 +20,16 @@
 # INSTALLED (the commit). ~/.config/pipewire/client.conf.d/50-omarock-players.conf
 # and the two units in ~/.config/systemd/user/.
 set -euo pipefail
+# stage FILE [MODE]: stdin into FILE, through a new file beside it under a
+# name no one can know ahead (a fixed name could be a link someone put there
+# first), then one rename.
+stage() {
+  local tmp
+  tmp=$(mktemp "$1.XXXXXX") || return 1
+  if cat >"$tmp" && { [[ -z ${2:-} ]] || chmod "$2" "$tmp"; } && mv -T -- "$tmp" "$1"; then return 0; fi
+  rm -f -- "$tmp"
+  return 1
+}
 # matches ARGS…: grep ARGS >/dev/null, for "… | matches PATTERN". It reads to the end:
 # grep -q stops at the first match, and the command writing into it, cut off, then
 # fails the whole pipe (pipefail).
@@ -83,18 +93,17 @@ elif ((code != 0)); then
 fi
 install -d "$units" "$client"
 install -d -m 700 "$(dirname "$dest")" "$dest" "$(dirname "$saved")"
-show omarock-bus.conf | sed "s|@OUTPUT@|$output|" > "$dest/omarock-bus.conf.new"
-if grep -q "@OUTPUT@" "$dest/omarock-bus.conf.new" || ! grep -q "target.object = \"$output\"" "$dest/omarock-bus.conf.new"; then
+bus_conf=$(show omarock-bus.conf | sed "s|@OUTPUT@|$output|")
+if grep -q "@OUTPUT@" <<<"$bus_conf" || ! grep -q "target.object = \"$output\"" <<<"$bus_conf"; then
   echo "install-audio: couldn't pin the bus to $output; nothing installed" >&2
-  rm -f "$dest/omarock-bus.conf.new"
   exit 1
 fi
-mv "$dest/omarock-bus.conf.new" "$dest/omarock-bus.conf"
-show omarock-guard.py > "$dest/omarock-guard.py.new" && chmod 700 "$dest/omarock-guard.py.new" && mv "$dest/omarock-guard.py.new" "$dest/omarock-guard.py"
-show omarock-players.conf > "$client/50-omarock-players.conf.new" && mv "$client/50-omarock-players.conf.new" "$client/50-omarock-players.conf"
-show omarock-bus.service > "$units/omarock-bus.service"
-show omarock-guard.service > "$units/omarock-guard.service"
-echo "$commit" > "$dest/INSTALLED"
+printf '%s\n' "$bus_conf" | stage "$dest/omarock-bus.conf"
+show omarock-guard.py | stage "$dest/omarock-guard.py" 700
+show omarock-players.conf | stage "$client/50-omarock-players.conf"
+show omarock-bus.service | stage "$units/omarock-bus.service"
+show omarock-guard.service | stage "$units/omarock-guard.service"
+echo "$commit" | stage "$dest/INSTALLED"
 # The records last, each whole.
 record() { local tmp; tmp=$(mktemp "$1.XXXXXX") && printf '%s\n' "$2" >"$tmp" && mv -T -- "$tmp" "$1"; }
 if [[ -n $ident ]]; then record "$device" "$ident"; else rm -f -- "$device"; fi

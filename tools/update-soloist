@@ -48,6 +48,16 @@
 # last good build goes back. A check that never finished (the machine went
 # down) leaves soloist.checking, and the unit won't start that build.
 set -euo pipefail
+# stage FILE [MODE]: stdin into FILE, through a new file beside it under a
+# name no one can know ahead (a fixed name could be a link someone put there
+# first), then one rename.
+stage() {
+  local tmp
+  tmp=$(mktemp "$1.XXXXXX") || return 1
+  if cat >"$tmp" && { [[ -z ${2:-} ]] || chmod "$2" "$tmp"; } && mv -T -- "$tmp" "$1"; then return 0; fi
+  rm -f -- "$tmp"
+  return 1
+}
 # matches ARGS…: grep ARGS >/dev/null, for "… | matches PATTERN". It reads to the end:
 # grep -q stops at the first match, and the command writing into it, cut off, then
 # fails the whole pipe (pipefail).
@@ -253,8 +263,7 @@ download_json() {
     mkdir -p "$cache"
     # The JSON on stdin, never on a command line (as everything omarock passes).
     { jq -R . <<<"$key"; printf '%s\n' "$out"; } \
-      | jq -n 'input as $k | input as $d | {key: $k, download: $d}' >"$cache/soloist-download.json.new" \
-      && mv "$cache/soloist-download.json.new" "$cache/soloist-download.json"
+      | jq -n 'input as $k | input as $d | {key: $k, download: $d}' | stage "$cache/soloist-download.json"
   fi
   jq -c --arg ih "$(installed_hash)" --argjson ib "$(jq -r '.built // 0' <<<"$installed")" --argjson now "$(date +%s)" \
     '. + {days: ((($now - .built) / 86400) | floor), same: (.hash != "" and .hash == $ih), newer: (.hash != "" and .hash != $ih and .built > $ib)} | del(.hash)' <<<"$out"
@@ -280,11 +289,10 @@ record() {  # VERSION: soloist.json and soloist.last-good, for the build that pa
   h=$(hash_of "$dest/soloist")
   built=$(built_of "$dest/soloist")
   jq -n --arg version "$1" --argjson built "$built" --arg hash "$h" --argjson checked "$(date +%s)" \
-    '{version: (if $version == "" then null else $version end), built: $built, sha256: $hash, checked: $checked}' >"$dest/soloist.json.new"
-  mv "$dest/soloist.json.new" "$dest/soloist.json"
+    '{version: (if $version == "" then null else $version end), built: $built, sha256: $hash, checked: $checked}' | stage "$dest/soloist.json"
   if [[ ! -f $dest/soloist.last-good ]] || [[ $(hash_of "$dest/soloist.last-good") != "$h" ]]; then
-    cp -p "$dest/soloist" "$dest/soloist.last-good.new" && mv "$dest/soloist.last-good.new" "$dest/soloist.last-good"
-    cp "$dest/soloist.json" "$dest/last-good.json"
+    stage "$dest/soloist.last-good" 700 <"$dest/soloist"
+    stage "$dest/last-good.json" <"$dest/soloist.json"
   fi
 }
 
@@ -311,8 +319,8 @@ reach() { (exec 3<>"/dev/tcp/$1/$2" && sleep 0.5) 2>/dev/null || true; }
 try_it() {
   local id lines="" state code i port="" at
   checking=yes
-  hash_of "$dest/soloist" >"$dest/soloist.checking"
-  printf '%s  soloist\n' "$(cat "$dest/soloist.checking")" >"$dest/soloist.sha256"
+  hash_of "$dest/soloist" | stage "$dest/soloist.checking"
+  printf '%s  soloist\n' "$(cat "$dest/soloist.checking")" | stage "$dest/soloist.sha256"
   systemctl --user reset-failed omarock-soloist 2>/dev/null || true
   systemctl --user restart omarock-soloist
   id=$(systemctl --user show -p InvocationID --value omarock-soloist)
@@ -359,9 +367,9 @@ try_it() {
 undo_check() {
   checking=""
   if [[ -f $dest/soloist.last-good ]] && [[ $(hash_of "$dest/soloist.last-good") != $(hash_of "$dest/soloist") ]]; then
-    cp -p "$dest/soloist.last-good" "$dest/soloist.new" && mv "$dest/soloist.new" "$dest/soloist"
-    printf '%s  soloist\n' "$(hash_of "$dest/soloist")" >"$dest/soloist.sha256"
-    cp "$dest/last-good.json" "$dest/soloist.json" 2>/dev/null || true
+    stage "$dest/soloist" 700 <"$dest/soloist.last-good"
+    printf '%s  soloist\n' "$(hash_of "$dest/soloist")" | stage "$dest/soloist.sha256"
+    [[ ! -f $dest/last-good.json ]] || stage "$dest/soloist.json" <"$dest/last-good.json" || true
     rm -f "$dest/soloist.checking"
     if systemctl --user is-enabled --quiet omarock-soloist 2>/dev/null; then
       systemctl --user reset-failed omarock-soloist 2>/dev/null || true
