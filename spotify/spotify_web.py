@@ -32,6 +32,7 @@ import secrets
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -160,13 +161,21 @@ def config():
 
 
 def save_tokens(data):
-    # A name of its own: a sign-in (omarock-sp login) can save while the
-    # service renews.
-    tmp = TOKENS.with_name(f"{TOKENS.name}.{os.getpid()}-{threading.get_ident()}.new")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump(data, f, indent=2)
-    os.replace(tmp, TOKENS)
+    # Written into a file made afresh beside it, under a name no one could
+    # have known to put a link at (mkstemp: O_EXCL, never through a link, 600),
+    # then renamed over it whole. Tokens never go through a link: one at
+    # spotify-token.json itself is refused.
+    if TOKENS.is_symlink():
+        raise ApiError(f"{TOKENS} is a link: omarock keeps the Spotify sign-in only in a file of its own")
+    fd, tmp = tempfile.mkstemp(dir=TOKENS.parent, prefix=f".{TOKENS.name}.", suffix=".new")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp, TOKENS)
+    except BaseException:
+        try: os.unlink(tmp)
+        except OSError: pass
+        raise
 
 
 def token_request(fields):

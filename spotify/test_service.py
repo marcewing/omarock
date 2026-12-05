@@ -93,6 +93,7 @@ def main():
     library()
     album_library()
     renewal()
+    token_file()
     sign_out()
     queue_jump()
     web_pages()
@@ -270,6 +271,49 @@ def renewal():
     check("renewing: the new tokens saved, nothing left behind",
           json.loads(web.TOKENS.read_text())["refresh_token"] == "r2" and sorted(p.name for p in folder.iterdir())
           == ["spotify-token.json", "spotify.json"], str(list(folder.iterdir())))
+
+
+def token_file():
+    """The sign-in goes only into a file of its own: a link put where it used
+    to be written first (a name from the process and thread), or at
+    spotify-token.json itself, is never written through."""
+    import json
+    import os
+    import tempfile
+    web = service.spotify_web
+    folder = Path(tempfile.mkdtemp())
+    web.TOKENS = folder / "spotify-token.json"
+    victim = folder / "victim"
+    victim.write_text("keep\n")
+    victim.chmod(0o644)
+    waiting = folder / f"spotify-token.json.{os.getpid()}-{threading.get_ident()}.new"
+    os.symlink(victim, waiting)
+    try:
+        web.save_tokens({"access_token": "synthetic"})
+    except Exception as e:  # noqa: BLE001
+        check("the sign-in is saved", False, repr(e))
+    check("a link waiting at the old staging name isn't written through",
+          victim.read_text() == "keep\n" and victim.stat().st_mode & 0o777 == 0o644 and not web.TOKENS.is_symlink()
+          and json.loads(web.TOKENS.read_text()) == {"access_token": "synthetic"} and web.TOKENS.stat().st_mode & 0o777 == 0o600,
+          f"{victim.read_text()!r} {oct(victim.stat().st_mode)}")
+    check("and nothing is left beside it", sorted(p.name for p in folder.iterdir()) == sorted(["victim", waiting.name, "spotify-token.json"]),
+          str(sorted(p.name for p in folder.iterdir())))
+    web.TOKENS.unlink()
+    web.TOKENS.symlink_to(victim)
+    try:
+        web.save_tokens({"access_token": "synthetic"})
+        refused = False
+    except web.ApiError:
+        refused = True
+    check("a link at spotify-token.json is refused, its file untouched",
+          refused and victim.read_text() == "keep\n" and web.TOKENS.is_symlink(), victim.read_text())
+    web.TOKENS.unlink()
+    try:
+        web.save_tokens({"access_token": object()})
+    except TypeError:
+        pass
+    check("a save that fails leaves nothing behind", sorted(p.name for p in folder.iterdir()) == sorted(["victim", waiting.name]),
+          str(sorted(p.name for p in folder.iterdir())))
 
 
 def sign_out():
