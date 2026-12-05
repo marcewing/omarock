@@ -42,8 +42,8 @@ failures = []
 NAMES = ["ok", "bad", "note", "matches", "replace_file", "write_private", "edit_settings",
          "settings_unreadable", "dropin_at", "put_dropin", "conf_value", "set_conf_value", "key_out",
          "mpd_dirs", "open_to_others", "own_private", "mpd_tcp", "mpd_socket_undo", "mpd_conf_undo",
-         "older_dropin", "mpris_yours", "mpris_unsocketed", "mpris_socket", "sweep_pairing_rules",
-         "cleanup_firewall", "soloist_offer", "step_soloist"]
+         "older_dropin", "mpris_yours", "mpris_unsocketed", "mpris_socket", "turned_on",
+         "sweep_pairing_rules", "cleanup_firewall", "soloist_offer", "step_soloist"]
 ACL = "system.posix_acl_access"
 
 STUBS = {
@@ -708,6 +708,36 @@ def mpris_command_line(tmp):
           r.stdout + r.stderr)
 
 
+def switched_on(tmp):
+    """L19: a source switched off, set up again: its services start at each login."""
+    h = Home(tmp, "spotify")
+    home = h.home
+    cfg = home / ".config/omarock"
+    cfg.mkdir(parents=True, mode=0o700)
+    (cfg / "spotify.json").write_text('{"clientId": "0123456789abcdef0123456789abcdef"}')
+    (cfg / "soloist-key").write_text("not-a-key\n")
+    (cfg / "soloist-key").chmod(0o600)
+    head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout
+    for piece in ("spotify", "sxm"):
+        (home / ".local/share/omarock" / piece).mkdir(parents=True)
+        (home / ".local/share/omarock" / piece / "INSTALLED").write_text(head)
+    for u in ("omarock-spotify", "omarock-soloist", "omarock-sxm"):
+        h.sys(u + ".active")
+    (home / ".config/omarock/siriusxm.json").write_text('{"username": "u@example.org", "password": "x"}')
+    (home / ".curl-reply").write_text('{"account": true, "loggedIn": true, "soloist": {"loggedIn": true}, '
+                                      '"web": {"signedIn": true}}')
+    overrides = "step_soloist() { return 0; }; close_pairing_rules() { :; }; up_to_date() { return 0; }\n"
+    r = h.sh(overrides + "step_spotify && step_sxm; echo rc=$?")
+    log = h.log("systemctl.log")
+    check("step_spotify and step_sxm: services that were switched off are on again from each login",
+          "rc=0" in r.stdout and "--user enable --now omarock-spotify" in log and "--user enable --now omarock-soloist" in log
+          and "--user enable --now omarock-sxm" in log, r.stdout + r.stderr + log)
+    (home / "systemctl.log").unlink()
+    r = h.sh(overrides + "step_spotify && step_sxm; echo rc=$?")
+    ran = commands(h)
+    check("and run again, nothing", "rc=0" in r.stdout and ran == [], r.stdout + r.stderr + str(ran))
+
+
 def main():
     text = INSTALL.read_text()
     found = set(re.findall(r"^([a-z_]+)\(\)", text, re.M))
@@ -724,6 +754,7 @@ def main():
         mpd_proxy(tmp)
         mpd_backoff(tmp)
         mpris_command_line(tmp)
+        switched_on(tmp)
     print(f"{len(failures)} failure(s)")
     sys.exit(1 if failures else 0)
 

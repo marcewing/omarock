@@ -303,6 +303,14 @@ declare -A preset=()
 manifest_version() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$1" 2>/dev/null; }
 newer() { [[ $1 != "$2" && $(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1) == "$1" ]]; }
 active() { systemctl --user is-active --quiet "$1"; }
+# UNIT...: running, and started at each login, as a source switched on has
+# them (omarock's settings switch one off with disable --now).
+turned_on() {
+  local u
+  for u; do
+    active "$u" && systemctl --user is-enabled --quiet "$u" 2>/dev/null || run systemctl --user enable --now "$u"
+  done
+}
 # X-Omarock: omarock's own services answer only requests that carry it.
 # held_by_other URL: for a service on 127.0.0.1:PORT, whether another account
 # holds that port (it could have bound it first, while the service was down)
@@ -1475,8 +1483,9 @@ step_spotify() {
     run "$repo/tools/install-spotify" --start || return 1
   fi
   step_soloist || return 1
-  active omarock-spotify || run systemctl --user start omarock-spotify
-  active omarock-soloist || run systemctl --user start omarock-soloist
+  # Spotify is switched on at the end: its services run, and start at each
+  # login, even if it was switched off before.
+  turned_on omarock-spotify omarock-soloist
   wait_until "Waiting for omarock-spotify…" 20 sp_up || { bad "omarock-spotify doesn't answer: journalctl --user -u omarock-spotify -u omarock-soloist"; return 1; }
   ok "omarock-spotify and Soloist run"
 
@@ -1565,8 +1574,9 @@ step_sxm() {
     run "$repo/tools/install-sxm" --start || return 1
   elif ! up_to_date sxm && confirm "This clone has a newer omarock-sxm. Update it?"; then
     run "$repo/tools/install-sxm" --start || return 1
-  elif ! active omarock-sxm; then
-    run systemctl --user start omarock-sxm
+  else
+    # Switched on at the end: running, and from each login.
+    turned_on omarock-sxm
   fi
   local user pass err again=false
   while :; do
