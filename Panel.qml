@@ -350,6 +350,8 @@ Panel {
           : apple.tokenRefused ? "The bridge refused omarock's token"
           : root.bridgeShipped !== "" && Apple.versionBelow(apple.health.version, root.bridgeShipped)
             ? "The bridge on the Mac is " + (apple.health.version || "older") + ", without the fixes of " + root.bridgeShipped + ": update it there (git pull, then ./install, in the Mac's omarock clone)"
+          : apple.health && (apple.health.icecast === "failed" || apple.health.encoder === "failed")
+            ? (apple.health.encoder === "failed" ? "The bridge's encoder" : "Icecast") + " on the Mac kept failing, so the bridge stopped trying: its bridge.log says why. Put it right, then run ./install in the Mac's omarock clone, which tries again"
           : apple.health && apple.health.icecast === "taken" ? "Something else on the Mac holds Icecast's port (8000), so the bridge sends it nothing, and can't play: quit it there. It can be an Icecast of your own (brew services stop icecast)"
           : apple.health && apple.health.icecast === "unchecked" ? "The bridge on the Mac couldn't check where Icecast listens, so it doesn't run it: its bridge.log says why. Fix icecast.xml (UTF-8, readable), or delete it and the bridge writes its own"
           : apple.health && apple.health.icecast === "exposed" ? "Your own icecast.xml on the Mac has Icecast listening beyond the Mac itself, so the bridge doesn't start it: give each listen-socket a bind-address of 127.0.0.1, or delete icecast.xml and the bridge writes its own"

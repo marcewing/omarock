@@ -358,3 +358,24 @@ test("search finds Music's Recently Added as the albums", () => {
     { kind: "playlist", id: "p2", source: "library", name: "Recently Added", canEdit: false }] } }, [], "Spotify")
   assert.deepEqual(spotify.map(r => r.kind), ["playlist"])
 })
+
+test("origin: two addresses of one bridge compare equal, anything else is no origin", () => {
+  assert.equal(Apple.origin("http://Mac.local:8710"), "http://mac.local:8710")
+  assert.equal(Apple.origin("http://mac.local:8710/"), "http://mac.local:8710")
+  assert.equal(Apple.origin("http://100.64.0.10"), "http://100.64.0.10:80")
+  assert.equal(Apple.origin("HTTPS://x"), "https://x:443")
+  assert.equal(Apple.origin("http://[fe80::1]:8710"), "http://[fe80::1]:8710")
+  assert.notEqual(Apple.origin("http://mac.local:8710"), Apple.origin("http://mac.local:8711"))
+  for (const bad of ["", "file:///x", "http://a:8710/v1", "ftp://a", "http://", "not an address"])
+    assert.equal(Apple.origin(bad), "", bad)
+})
+
+test("versionBelow: an older bridge, or one that doesn't say", () => {
+  assert.equal(Apple.versionBelow("0.14.0", "0.17.0"), true)
+  assert.equal(Apple.versionBelow("0.9.10", "0.17.0"), true)
+  assert.equal(Apple.versionBelow("0.17.0", "0.17.0"), false)
+  assert.equal(Apple.versionBelow("0.17.1", "0.17.0"), false)
+  assert.equal(Apple.versionBelow("1.0", "0.17.0"), false)
+  assert.equal(Apple.versionBelow("", "0.17.0"), true)
+  assert.equal(Apple.versionBelow("fake", "0.17.0"), true)
+})

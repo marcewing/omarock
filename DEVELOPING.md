@@ -378,6 +378,7 @@ apple-bridge/test-scripts.zsh                           # on a Mac: the bridge s
 apple-bridge/test-http.zsh                              # on a Mac: the bridge's HTTP limits
 apple-bridge/test-stream.zsh                            # on a Mac: the stream relay (brew install icecast)
 apple-bridge/test-icecast.zsh                           # on a Mac: your own icecast.xml's listeners (brew install icecast)
+apple-bridge/test-limits.zsh                            # on a Mac: the artwork cache, restart pauses, log rotation
 tools/capture/argv-survey capture [out-dir]             # before a release (long)
 OMAROCK_THROWAWAY=yes tools/capture/argv-installer      # in a test VM only
 OMAROCK_THROWAWAY=yes tools/capture/vm-checks           # in a test VM only

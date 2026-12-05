@@ -4611,6 +4611,16 @@ def apple_network_scenario(host, output, socket_path, failures):
         host.call("close")
         host.call("open")
         wait_for(lambda: "apple" not in host.state()["needsYou"], "the bridge new enough again")
+        # Bridge 0.17.0 stops restarting Icecast after 12 failures in a row.
+        fake_bridge("icecast", {"state": "failed"})
+        host.call("close")
+        host.call("open")
+        wait_for(lambda: "kept failing" in host.state()["needsYou"].get("apple", ""), "Icecast given up on")
+        check(True, "Icecast given up on, on the Mac, is a Fix: " + host.state()["needsYou"]["apple"], failures)
+        fake_bridge("icecast", {"state": None})
+        host.call("close")
+        host.call("open")
+        wait_for(lambda: "apple" not in host.state()["needsYou"], "Icecast back")
 
         # A Mac set up before this one (Marc's laptop, 11-04: moved to another
         # Mac, the bar said "omarock-1637fdd…"): its stream still counts as
