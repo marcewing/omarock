@@ -319,6 +319,7 @@ def scenarios(host, output, socket_path, command_log, failures):
     elsewhere_scenario(host, socket_path, failures)
     reconnect_scenario(host, socket_path, failures)
     outages_scenario(host, socket_path, failures)
+    outside_names_scenario(host, socket_path, failures)
     listeners_scenario(host, socket_path, failures)
     settings_file_scenario(host, failures)
     window_float_scenario(host, failures)
@@ -4042,6 +4043,53 @@ def reconnect_scenario(host, socket_path, failures):
     host.settle(1.5)
     check(host.state()["source"] == "local" and mpd_state(socket_path)["state"] == "play",
           "leaving Spotify while it's out of reach: local plays, and the release goes once it's back", failures)
+    host.call("close")
+
+
+def outside_names_scenario(host, socket_path, failures):
+    """The marketplace's review (Low): names from outside (an album, an
+    artist, a folder, a station's uuid) were keys of plain objects, where
+    "constructor" or "__proto__" isn't just a name, and a callback that threw
+    on one skipped MpdClient's pump(): the commands queued behind it waited
+    until something else was sent. The maps are tested by node; here, a
+    callback that throws, with nothing else going on (mpd paused), and the
+    command behind it still answered."""
+    host.call("open")
+    wait_for(lambda: host.state()["opened"], "open")
+    to_source(host, "local")
+    mpd_client(socket_path, "pause 1")
+    host.settle(1.5)
+    check(host.call("mpdCallbackThrows") == "sent", "a command whose callback throws, and one behind it, sent", failures)
+    try:
+        wait_for(lambda: host.call("mpdBehindThrow") == "answered", "the command behind", timeout=4)
+    except RuntimeError:
+        pass
+    check(host.call("mpdBehindThrow") == "answered",
+          "a command queued behind one whose callback throws is answered at once: " + host.call("mpdBehindThrow"), failures)
+    mpd_client(socket_path, "pause 0")
+
+    # A station whose uuid is "__proto__": tuned, it's still that station
+    # once the radio has seen others (a plain {} took the uuid for its
+    # prototype, and lost the station at the next search).
+    to_source(host, "radio")
+    host.call("press", "/")
+    host.call("typeKeys", "prototype")
+    wait_for(lambda: host.state()["query"] == "prototype" and not host.state()["searching"], "station search")
+    check(host.state()["rows"][:1] == ["station:Prototype Test FM"], "a station whose uuid is __proto__ is found: "
+          + ", ".join(host.state()["rows"][:3]), failures)
+    host.call("scrollList", 0)
+    host.call("press", "Return")
+    wait_for(lambda: any(f.endswith("#omarock-radio=__proto__") for f in mpd_files(socket_path))
+             and host.state()["nowPlaying"].startswith("Prototype Test FM"), "tuned")
+    host.call("press", "/")
+    host.call("typeKeys", "kexp")
+    wait_for(lambda: host.state()["query"] == "kexp" and not host.state()["searching"], "another search")
+    host.call("press", "Escape")
+    host.settle(.5)
+    check(host.state()["nowPlaying"].startswith("Prototype Test FM"),
+          "and still that station after another search: " + host.state()["nowPlaying"], failures)
+    host.call("setSource", "local")
+    wait_for(lambda: host.state()["source"] == "local", "back to local music")
     host.call("close")
 
 
@@ -8368,6 +8416,7 @@ def main():
                             elif name == "elsewhere": elsewhere_scenario(host, socket_path, failures)
                             elif name == "reconnect": reconnect_scenario(host, socket_path, failures)
                             elif name == "outages": outages_scenario(host, socket_path, failures)
+                            elif name == "outside-names": outside_names_scenario(host, socket_path, failures)
                             elif name == "listeners": listeners_scenario(host, socket_path, failures)
                             elif name == "settings-file": settings_file_scenario(host, failures)
                             elif name == "window-float": window_float_scenario(host, failures)
@@ -8431,9 +8480,10 @@ def main():
         text = log.read_text()
         shutil.copy(log, output / "qs.log")
         shutil.copy(command_log, output / "mpd-commands.log")
+        # outside-names' callback throws on purpose, and says so.
         problems = [line for line in text.splitlines()
                     if ("WARN" in line or "ERROR" in line or "rror:" in line)
-                    and ("/plugin/" in line or "shell.qml" in line)]
+                    and ("/plugin/" in line or "shell.qml" in line) and "omarock-harness: expected" not in line]
         for line in problems: print(line, file=sys.stderr)
         check(not problems, "no QML warnings or errors from omarock", failures)
         sent = command_log.read_text().splitlines()

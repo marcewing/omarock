@@ -227,7 +227,9 @@ function searchRows(results, genres, service) {
   var upper = service.toUpperCase()
   var library = results.library || {}
   var catalog = results.catalog || {}
-  var owned = {}
+  // Ids and names are the services' and the library's: maps by them have no
+  // prototype, so "constructor" or "__proto__" is just a name.
+  var owned = Object.create(null)
   ;["songs", "playlists"].forEach(function(type) {
     (library[type] || []).forEach(function(item) {
       if (item.catalogId) owned[item.catalogId] = true
@@ -263,7 +265,7 @@ function searchRows(results, genres, service) {
   add(library.albums || [], "YOUR ALBUMS", function(a, s) { return albumRow(a, s) })
   add(library.songs || [], "YOUR SONGS", songRow)
   add(genres || [], "GENRES", genreRow)
-  var yourArtists = {}
+  var yourArtists = Object.create(null)
   ;(library.artists || []).forEach(function(artist) { yourArtists[foldKey(artist.name)] = true })
   add((catalog.artists || []).filter(function(artist) { return !yourArtists[foldKey(artist.name)] }),
     upper + " · ARTISTS", artistRow)
@@ -279,8 +281,8 @@ function searchRows(results, genres, service) {
 
 // The album view: Play the album, then its songs, by disc when it has several.
 function albumView(album, tracks, service) {
-  var artists = {}
-  var discs = {}
+  var artists = Object.create(null)
+  var discs = Object.create(null)
   tracks.forEach(function(song) {
     artists[song.artist || ""] = true
     discs[song.discNumber || 1] = true
@@ -381,7 +383,7 @@ function albumKey(album) {
 // The songs you have of each album in your library, under its catalog id
 // and key(album): the most of any copy (you may have two).
 function ownedCounts(albums, key) {
-  var counts = {}
+  var counts = Object.create(null)
   albums.forEach(function(album) {
     var n = album.trackCount || 0
     ;[album.catalogId, key(album)].forEach(function(k) {
@@ -418,7 +420,7 @@ function mergedArtistView(mine, theirs, service, topLast) {
   // An album you have all of is yours only; one you have part of is in both
   // lists, each saying how much you have.
   var counts = ownedCounts(yours, albumKey)
-  var whole = {}
+  var whole = Object.create(null)
   catalog.forEach(function(album) {
     ;[album.id, albumKey(album)].forEach(function(k) { whole[k] = Math.max(whole[k] || 0, album.trackCount || 0) })
   })
@@ -547,7 +549,7 @@ function genreView(genre, data) {
 // marked so, by "Various Artists", or by an artist with no id to open.
 function libraryGenreArtists(albums) {
   var artists = []
-  var byName = {}
+  var byName = Object.create(null)
   var compilations = []
   albums.forEach(function(album) {
     var name = album.artist || ""

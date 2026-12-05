@@ -72,6 +72,15 @@ test("localAlbum: the album artist, years, discs and its files together", () => 
   assert.ok(lines(comp).includes("FILES: Cover = None in the folder"))
 })
 
+test("localAlbum: an artist named like an object's own names is an artist as any other", () => {
+  for (const name of ["constructor", "__proto__", "toString"]) {
+    const card = Info.localAlbum([{ file: "x/1.mp3", artist: name, album: "One" }, { file: "x/2.mp3", artist: name, album: "One" }],
+      { folders: ["x"], cover: "" })
+    assert.equal(card.lines[0], name, name)
+    assert.ok(lines(card).includes("ALBUM: Album artist = " + name), name)
+  }
+})
+
 const diane = { kind: "song", id: "1440857781", source: "catalog", catalogId: "1440857781", title: "Diane",
   artist: "Hüsker Dü", album: "Metal Circus", genres: ["Punk", "Music"], year: 1983, releaseDate: "1983-10-01",
   duration: 248.5, trackNumber: 5, discNumber: 1, composer: "Grant Hart", explicit: false,
@@ -174,9 +183,10 @@ test("formats: dates, audio, sizes", () => {
 })
 
 test("Mpd: listfiles sizes, stickers and folders", () => {
-  assert.deepEqual(Mpd.parseFileSizes(["directory: sub", "size: 9", "file: a.mp3", "size: 12", "Last-Modified: x",
-    "file: cover.jpg", "size: 3"]), { "a.mp3": 12, "cover.jpg": 3 })
-  assert.deepEqual(Mpd.parseStickers(["sticker: rating=8", "sticker: note=a=b"]), { rating: "8", note: "a=b" })
+  // Maps by file and sticker name, which have no prototype.
+  assert.deepEqual({ ...Mpd.parseFileSizes(["directory: sub", "size: 9", "file: a.mp3", "size: 12", "Last-Modified: x",
+    "file: cover.jpg", "size: 3"]) }, { "a.mp3": 12, "cover.jpg": 3 })
+  assert.deepEqual({ ...Mpd.parseStickers(["sticker: rating=8", "sticker: note=a=b"]) }, { rating: "8", note: "a=b" })
   assert.deepEqual(Mpd.foldersOf([{ file: "x/1" }, { file: "y/2" }, { file: "x/3" }, { file: "top.mp3" }]), ["x", "y", ""])
 })
 

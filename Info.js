@@ -196,7 +196,7 @@ function localSong(song, extra) {
 
 // The values the songs have for one tag, most common first.
 function valuesOf(songs, key) {
-  var counts = {}
+  var counts = Object.create(null)
   var order = []
   songs.forEach(function(song) {
     String(song[key] || "").split(", ").forEach(function(value) {
@@ -224,7 +224,7 @@ function range(values) {
 function localAlbum(songs, extra) {
   extra = extra || {}
   var seconds = 0
-  var counts = {}
+  var counts = Object.create(null)
   songs.forEach(function(song) {
     seconds += songSeconds(song)
     var artist = song.albumartist || song.artist || ""

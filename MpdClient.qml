@@ -96,7 +96,10 @@ Item {
   property var pending: []
   property var inflight: null
   property var replyLines: []
-  property var coverCache: ({})
+  // Folder -> its cover's URL. Folders, albums and playlists are named by
+  // whoever made them, so maps by their names have no prototype:
+  // "constructor" or "__proto__" is just a name.
+  property var coverCache: Object.create(null)
   // "album\0artist" -> one song file, to find the cover of an album that a
   // list only knows by name.
   property var albumFileCache: ({})
@@ -172,8 +175,12 @@ Item {
       root.lastError = error.replace(/^ACK \[[^\]]*\] \{[^}]*\} /, "")
       console.warn("omarock: mpd said " + error)
     }
-    if (done && done.callback) done.callback(lines, error)
-    root.pump()
+    // A callback that throws (logged) doesn't hold up the commands behind it.
+    try {
+      if (done && done.callback) done.callback(lines, error)
+    } finally {
+      root.pump()
+    }
   }
 
   function commandLine(line) {
@@ -223,7 +230,7 @@ Item {
       if (c === "player") { status = true; song = true }
       else if (c === "playlist") { status = true; queue = true; song = true }
       else if (c === "mixer" || c === "options" || c === "update") status = true
-      else if (c === "database") { root.coverCache = ({}); root.albumFileCache = ({}) }
+      else if (c === "database") { root.coverCache = Object.create(null); root.albumFileCache = ({}) }
       else if (c === "stored_playlist") stored = true
     }
     if (status) root.refreshStatus()
@@ -305,7 +312,7 @@ Item {
     if (names.length === 0) { callback({}); return }
     root.send(Mpd.commandListOk(names.map(function(name) { return Mpd.command("playlistlength", [name]) })),
       function(lines, error) {
-        var lengths = {}
+        var lengths = Object.create(null)
         // A list stops at its first error; the replies before it still count.
         Mpd.splitReplies(lines).forEach(function(reply, i) {
           var total = Mpd.parseObject(reply)
@@ -405,7 +412,7 @@ Item {
   // Covers arrive while the panel is closed too (beets fills them in over
   // hours), so forget the folders that had none.
   function forgetMissingCovers() {
-    var kept = {}
+    var kept = Object.create(null)
     for (var dir in root.coverCache)
       if (root.coverCache[dir] !== "" && root.coverCache[dir] !== "pending") kept[dir] = root.coverCache[dir]
     root.coverCache = kept
@@ -663,7 +670,7 @@ Item {
       var replies = Mpd.splitReplies(lines)
       var total = Mpd.parseObject(replies[0] || [])
       var albums = Mpd.mergeAlbums(Mpd.parseRows(replies[1] || [], "album"))
-      var counts = {}
+      var counts = Object.create(null)
       Mpd.parseCounts(replies[2] || [], "album").forEach(function(c) { counts[c.name] = c.songs })
       albums.forEach(function(album) { album.songCount = counts[album.album] || 0 })
       callback({
@@ -682,7 +689,7 @@ Item {
     root.send(Mpd.commandListOk(names.map(function(name) {
       return Mpd.command("count", [root.withYear(Mpd.tagFilter("album", "==", name))])
     })), function(lines, error) {
-      var counts = {}
+      var counts = Object.create(null)
       if (error === "") Mpd.splitReplies(lines).forEach(function(reply, i) {
         counts[names[i]] = parseInt(Mpd.parseObject(reply).songs, 10) || 0
       })
@@ -765,7 +772,7 @@ Item {
       root.send(Mpd.commandListOk(named.map(function(album) {
         return Mpd.command("count", [root.withYear(Mpd.tagFilter("album", "==", album.album))])
       })), function(lines, error) {
-        var totals = {}
+        var totals = Object.create(null)
         if (error === "") Mpd.splitReplies(lines).forEach(function(reply, i) {
           totals[named[i].album] = parseInt(Mpd.parseObject(reply).songs, 10) || 0
         })
@@ -785,7 +792,7 @@ Item {
     var left = 6
     function done() {
       if (--left > 0) return
-      var seen = {}
+      var seen = Object.create(null)
       var albums = []
       var all = Mpd.sortByMatch(Mpd.mergeAlbums(out.albums), query, function(a) { return a.album })
         .concat(Mpd.sortByMatch(Mpd.mergeAlbums(out.albumsByArtist), query, function(a) { return a.artists[0] }))

@@ -48,6 +48,9 @@ STATIONS = [
 ART = ["good.jpg", "good.png", "ztxt.png", "favicon.ico", "logo.gif", "endless.png", "big.png", "big-chunked.png",
        "logo.svg", "not-an-image.png", "huge.png", "pdf.png", "loop", "to-file", "trickle.png", "thin.png", "outside.png"]
 OUTSIDE = None
+# A uuid is whatever Radio Browser's answer says: one that's a name every JS
+# object has (outside-names), found by searching "prototype".
+STATIONS += [("__proto__", "Prototype Test FM", "Nowhere", "prototype", "MP3", 128, 0, 1, "5a5a5a")]
 STATIONS += [(f"st-art-{n}", f"Artcheck {n}", "Nowhere", "test", "MP3", 128, 0, 50 - i, "808080")
              for i, n in enumerate(ART)]
 # Where some are, beyond the US and its region field.

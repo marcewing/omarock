@@ -366,3 +366,32 @@ test("commandWord names a command, or a list by its first", () => {
   assert.equal(Mpd.commandWord(Mpd.commandList(["repeat 1", "single 1"])), "repeat…")
   assert.equal(Mpd.commandWord('addid "http://x" "+0"'), "addid")
 })
+
+// Names from the library (an album, an artist, a folder) are anyone's: one
+// that's also a name every JS object has must still be just a name.
+const OBJECT_NAMES = ["constructor", "__proto__", "toString", "hasOwnProperty", "valueOf"]
+
+test("albums, artists and folders named like an object's own names group as any other", () => {
+  for (const name of OBJECT_NAMES) {
+    const merged = Mpd.mergeAlbums([{ albumartist: "A", album: name, date: "1990" }, { albumartist: "B", album: name },
+      { albumartist: "A", album: "Zen Arcade" }])
+    assert.deepEqual(merged.map(a => a.album + ":" + a.artists.join("+")), [name + ":A+B", "Zen Arcade:A"], name)
+    const grouped = Mpd.groupAlbums([song(name + "/a.mp3", 1, { album: name, date: "1990" }), song("x/b.mp3", 1, { album: "Zen Arcade", date: "1984" })])
+    assert.deepEqual(grouped.map(a => a.album + ":" + a.songs.length), ["Zen Arcade:1", name + ":1"], name)
+    const artists = Mpd.genreArtists(Mpd.sortGenreAlbums(Mpd.mergeAlbums([{ albumartist: name, album: "One" },
+      { albumartist: name, album: "Two" }, { albumartist: "Zed", album: "Three" }])))
+    assert.deepEqual(artists.artists.map(a => a.artist + ":" + a.albums.length), [name + ":2", "Zed:1"], name)
+    const shared = Mpd.albumsSharingName([song(name + "/Hits/01.mp3", 1, { artist: name, album: "Hits" }),
+      song("Queen/Hits/01.mp3", 1, { artist: "Queen", album: "Hits" })])
+    assert.deepEqual(shared.map(a => a.albumartist + ":" + a.songs.length), ["Queen:1", name + ":1"], name)
+    assert.deepEqual(Mpd.unionSongs([{ file: name }], [{ file: name }, { file: "b" }]).map(s => s.file), [name, "b"], name)
+    const split = Mpd.splitAppearances([{ album: name, songs: [1] }, { album: "Zen Arcade", songs: [1] }], { "Zen Arcade": 9 })
+    assert.deepEqual([split.albums.map(a => a.album + " " + a.total), split.appearsOn.map(a => a.album)],
+      [[name + " 1"], ["Zen Arcade"]], name)
+    assert.equal(Mpd.parseFileSizes(["file: other", "size: 3"])[name], undefined, name)
+    assert.equal(Mpd.parseStickers(["sticker: rating=8"])[name], undefined, name)
+  }
+  // And nothing reaches every object's prototype.
+  assert.equal({}.artists, undefined)
+})
+

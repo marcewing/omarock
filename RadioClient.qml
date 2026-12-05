@@ -29,7 +29,9 @@ Item {
   property string lastError: ""
   // Every station seen, by uuid; the favorites in the playlist's order; the
   // area's stations (Radio.localStations).
-  property var stations: ({})
+  // Maps by uuid have no prototype: a uuid is whatever Radio Browser's
+  // answer says, "__proto__" too.
+  property var stations: Object.create(null)
   property var favorites: []
   property var local: []
   // Where "local" is: the radioArea setting, else (before 0.9.7) a US state
@@ -185,11 +187,11 @@ Item {
   // Dumb - Nirvana", WRCT). Learned from your library (Radio.titleVotes):
   // votes by station uuid, { artist, title, show }, each up to 9, kept in
   // ~/.cache/omarock/radio-titles.json. Radio.titleForm reads them.
-  property var titleVotes: ({})
+  property var titleVotes: Object.create(null)
   readonly property var titleForm: Radio.titleForm(root.titleVotes[root.currentUuid])
   // Each station's title before this one (a show's name said twice is a
   // show's), and the last title asked about.
-  property var lastTitles: ({})
+  property var lastTitles: Object.create(null)
   property string titleAsked: ""
   readonly property bool titlePlaying: root.mpd !== null && root.mpd.status.state === "play"
   onRawTitleChanged: titleTimer.restart()
@@ -215,7 +217,7 @@ Item {
     var questions = Radio.titleQuestions(raw)
     if (!questions) return
     var previous = root.lastTitles[uuid] || ""
-    var last = Object.assign({}, root.lastTitles)
+    var last = Object.assign(Object.create(null), root.lastTitles)
     last[uuid] = raw
     root.lastTitles = last
     var keys = [], commands = []
@@ -243,7 +245,7 @@ Item {
   function addTitleVotes(uuid, votes) {
     if (!votes.artist && !votes.title && !votes.show) return
     var had = root.titleVotes[uuid] || {}
-    var all = Object.assign({}, root.titleVotes)
+    var all = Object.assign(Object.create(null), root.titleVotes)
     all[uuid] = {
       artist: Math.min(9, (had.artist || 0) + votes.artist),
       title: Math.min(9, (had.title || 0) + votes.title),
@@ -266,7 +268,7 @@ Item {
       onStreamFinished: {
         var votes = Reply.parse(text, root.cacheBytes).data
         // Learned while this was being read: those stay.
-        if (votes && typeof votes === "object") root.titleVotes = Object.assign(votes, root.titleVotes)
+        if (votes && typeof votes === "object") root.titleVotes = Object.assign(Object.create(null), votes, root.titleVotes)
       }
     }
     stderr: StdioCollector {}
@@ -348,12 +350,12 @@ Item {
     var fresh = (Array.isArray(list) ? list : []).filter(function(s) {
       return s && typeof s.stationuuid === "string" && s.stationuuid !== ""
     }).slice(-root.keepStations)
-    var stay = {}
+    var stay = Object.create(null)
     root.favorites.concat(root.local).forEach(function(s) { if (s && s.stationuuid) stay[s.stationuuid] = true })
     stay[root.currentUuid] = true
     var old = Object.keys(root.stations)
     var from = old.length - (root.keepStations - fresh.length)
-    var known = {}
+    var known = Object.create(null)
     old.forEach(function(uuid, i) { if (i >= from || stay[uuid]) known[uuid] = root.stations[uuid] })
     fresh.forEach(function(s) {
       delete known[s.stationuuid]

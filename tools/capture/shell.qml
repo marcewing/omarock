@@ -19,6 +19,9 @@ ShellRoot {
   property var panelSwitches: []
   // The answers to probe's requests, by id.
   property var probes: ({})
+  // mpdCallbackThrows: what became of the command queued behind the one
+  // whose callback threw.
+  property string behindThrow: ""
 
   function findPanel(item) {
     var data = item.data
@@ -359,6 +362,18 @@ ShellRoot {
     function back(): void { host.panel.stepBack() }
     // A click on the source switch.
     function setSource(name: string): void { host.panel.setSource(name) }
+    // An mpd command whose callback throws, as one meeting a bug would (the
+    // error is logged), and one queued behind it; mpdBehindThrow says
+    // "answered" once that one has its reply.
+    function mpdCallbackThrows(): string {
+      var c = host.panel.player
+      if (!c || typeof c.sendList !== "function") return "not mpd"
+      host.behindThrow = "waiting"
+      c.send("ping", function() { throw new Error("omarock-harness: expected, a callback that throws") })
+      c.send("ping", function(lines, error) { host.behindThrow = error === "" ? "answered" : error })
+      return "sent"
+    }
+    function mpdBehindThrow(): string { return host.behindThrow }
     // press("Return"), press("Shift+Return"), press("Ctrl+Shift+V"), or one
     // character: press("a"), press("+").
     function press(name: string): string {

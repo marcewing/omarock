@@ -157,7 +157,7 @@ function parseValues(lines, key) {
 
 // A "listfiles" reply as name -> size in bytes.
 function parseFileSizes(lines) {
-  var sizes = {}
+  var sizes = Object.create(null)
   var name = null
   for (var i = 0; i < lines.length; i++) {
     var pair = parsePair(lines[i])
@@ -170,7 +170,7 @@ function parseFileSizes(lines) {
 
 // "sticker list" lines ("sticker: rating=8") as name -> value.
 function parseStickers(lines) {
-  var stickers = {}
+  var stickers = Object.create(null)
   parseValues(lines, "sticker").forEach(function(text) {
     var at = text.indexOf("=")
     if (at > 0) stickers[text.slice(0, at)] = text.slice(at + 1)
@@ -358,12 +358,19 @@ function queueCommands(files, mode, start) {
   return mode === "play" ? ["clear"].concat(adds).concat(["play " + (start || 0)]) : adds
 }
 
+// Albums, artists and folders are named by whoever tagged the files, so a
+// map by name has no prototype: "constructor" or "__proto__" is just a name.
+// ownValue(map, key) reads one that may have one (a caller's {}).
+function ownValue(map, key) {
+  return map && Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined
+}
+
 // "list album group albumartist" answers once per album artist, and when a
 // song has no AlbumArtist tag mpd uses its Artist instead. iTunes compilations
 // have none, so a compilation comes back once per artist on it. Merge the
 // rows by album name; albumartist stays set only when there is just one.
 function mergeAlbums(rows) {
-  var byName = {}
+  var byName = Object.create(null)
   var albums = []
   for (var i = 0; i < rows.length; i++) {
     var name = rows[i].album
@@ -413,15 +420,15 @@ function sharedName(songs) {
 // { album, albumartist, year, songs, seconds }. A folder belongs to the
 // artist with the most songs in it.
 function albumsSharingName(songs) {
-  var folders = {}
+  var folders = Object.create(null)
   songs.forEach(function(song) {
     var dir = directoryOf(song.file)
-    var folder = folders[dir] || (folders[dir] = { songs: [], counts: {} })
+    var folder = folders[dir] || (folders[dir] = { songs: [], counts: Object.create(null) })
     var artist = song.albumartist || song.artist || ""
     folder.songs.push(song)
     folder.counts[artist] = (folder.counts[artist] || 0) + 1
   })
-  var byArtist = {}
+  var byArtist = Object.create(null)
   var albums = []
   Object.keys(folders).sort().forEach(function(dir) {
     var folder = folders[dir]
@@ -449,7 +456,7 @@ function albumsSharingName(songs) {
 function albumOrder(songs, artist) {
   if (!sharedName(songs)) return songs.slice().sort(compareTracks)
   if (artist) {
-    var mine = {}
+    var mine = Object.create(null)
     songs.forEach(function(song) {
       if ((song.albumartist || song.artist) === artist) mine[directoryOf(song.file)] = true
     })
@@ -467,7 +474,7 @@ function songSeconds(song) {
 
 // The songs of two finds, each file once, in the order they came.
 function unionSongs(first, second) {
-  var seen = {}
+  var seen = Object.create(null)
   return first.concat(second).filter(function(song) {
     if (seen[song.file]) return false
     seen[song.file] = true
@@ -478,7 +485,7 @@ function unionSongs(first, second) {
 // An album artist's songs as albums, each { album, year, songs, seconds },
 // oldest first. Songs with no album tag come last, as album "".
 function groupAlbums(songs) {
-  var byName = {}
+  var byName = Object.create(null)
   var albums = []
   songs.forEach(function(song) {
     var name = song.album || ""
@@ -507,7 +514,7 @@ function splitAppearances(albums, totals) {
   var own = []
   var appearsOn = []
   albums.forEach(function(album) {
-    album.total = Math.max(album.songs.length, totals[album.album] || 0)
+    album.total = Math.max(album.songs.length, ownValue(totals, album.album) || 0)
     if (album.album !== "" && album.songs.length * 2 < album.total) appearsOn.push(album)
     else own.push(album)
   })
@@ -536,7 +543,7 @@ function isVarious(name) {
 // who are only on compilations get no entry of their own.
 function genreArtists(albums) {
   var artists = []
-  var byName = {}
+  var byName = Object.create(null)
   var compilations = []
   albums.forEach(function(album) {
     if (album.albumartist === "" || isVarious(album.albumartist)) {

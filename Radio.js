@@ -250,7 +250,7 @@ function localTier(area, station, Places, crowded) {
 // the rest of its regions, each by how much they're listened to.
 function localStations(area, found, Places, limit) {
   if (!area) return []
-  var seen = {}
+  var seen = Object.create(null)
   var stations = found.filter(function(s) {
     if (!s || seen[s.stationuuid]) return false
     seen[s.stationuuid] = true
@@ -272,7 +272,7 @@ function localStations(area, found, Places, limit) {
 }
 
 function searchRows(stations, playingUuid, favoriteUuids) {
-  var seen = {}
+  var seen = Object.create(null)
   return stations.filter(function(s) {
     if (seen[s.stationuuid]) return false
     seen[s.stationuuid] = true

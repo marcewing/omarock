@@ -386,3 +386,24 @@ test("versionBelow: an older bridge, or one that doesn't say", () => {
   assert.equal(Apple.versionBelow("", "0.17.0"), true)
   assert.equal(Apple.versionBelow("fake", "0.17.0"), true)
 })
+// Names from the library or the catalog are anyone's: one that's also a name
+// every JS object has must still be just a name.
+test("artists and albums named like an object's own names are matched as any other", () => {
+  for (const name of ["constructor", "__proto__", "toString", "Constructor", "hasOwnProperty"]) {
+    const split = Apple.libraryGenreArtists([
+      { id: "1", title: "One", artist: name, artistId: "a1" }, { id: "2", title: "Two", artist: name, artistId: "a1" },
+      { id: "3", title: "Three", artist: "Zed", artistId: "a2" }])
+    assert.deepEqual(split.artists.map(a => a.name + ":" + a.albums.length), [name + ":2", "Zed:1"], name)
+    const rows = Apple.searchRows({ library: {}, catalog: {
+      artists: [{ kind: "artist", id: "c1", source: "catalog", name }],
+      albums: [{ kind: "album", id: name, source: "catalog", title: name, artist: "X", trackCount: 3 }],
+      songs: [song(name, name)] } })
+    assert.deepEqual(rows.map(r => r.kind + ":" + r.title), ["artist:" + name, "album:" + name, "song:" + name], name)
+    const view = Apple.mergedArtistView({ artist: { name: "X" }, data: { albums: [] } },
+      { artist: { name: "X" }, data: { albums: [{ kind: "album", id: name, source: "catalog", title: name, trackCount: 3 }] } })
+    assert.deepEqual(view.rows.filter(r => r.kind === "album").map(r => r.title + "|" + r.subtitle.includes("you have")),
+      [name + "|false"], name)
+  }
+  assert.equal({}.albums, undefined)
+})
+

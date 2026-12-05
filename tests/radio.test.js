@@ -25,6 +25,11 @@ test("a station's logo is an http or https address, never a file here", () => {
   assert.deepEqual(Radio.listRows([], [wjrr], "", "")[0].artwork, { url: "https://i.iheart.com/x.png" })
 })
 
+test("stations whose uuid is named like an object's own names are stations as any other", () => {
+  const named = ["__proto__", "constructor", "toString"].map(u => Object.assign({}, wjrr, { stationuuid: u, name: u }))
+  assert.deepEqual(Radio.searchRows(named.concat(named), "", []).map(r => r.stationUuid), ["__proto__", "constructor", "toString"])
+})
+
 test("listRows: favorites, then local stations not already favorites", () => {
   const rows = Radio.listRows([kexp], [wjrr, kexp, hlsOnly], "u2", "Florida")
   assert.deepEqual(rows.map(r => [r.section, r.title, r.favorite, r.playing, r.missing === true]), [

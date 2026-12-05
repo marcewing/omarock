@@ -738,6 +738,16 @@ is installed by `./install spotify`. It ends with "0 failure(s)".
   jump.
 - A property whose name starts with `on` and a capital is taken for a signal
   handler's name, and silently never works.
+- **Names from outside are keys of maps with no prototype**
+  (`Object.create(null)`): albums, artists, folders, playlists, a station's
+  uuid, the services' ids. In a plain `{}`, "constructor" or "toString" is
+  already there (a function, so `map[name] || make()` hands it back) and
+  "__proto__" sets the map's prototype. `tests/mpd.test.js`,
+  `tests/apple.test.js`, `tests/radio.test.js` and `tests/info.test.js` try
+  those names, and `--only outside-names` tunes a station whose uuid is
+  "__proto__". An mpd callback that throws anyway is logged, and the
+  commands queued behind it still go (`MpdClient.finishCommand`; the same
+  scenario).
 - **A Process that fails to start** (Quickshell 0.3.2) logs "Process failed
   to start" and sets `running` false: no `started`, no `exited`, and its
   StdioCollector's `streamFinished` never comes. `running = false` sends
