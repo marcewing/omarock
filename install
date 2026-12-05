@@ -1204,7 +1204,10 @@ step_bus() {
     pin=$(grep -o 'target.object = "[^"]*"' "$share/audio/omarock-bus.conf" | cut -d'"' -f2)
     ok "installed, playing only into $(output_name "$pin")"
     if ! up_to_date audio; then
-      confirm "This clone has a newer version of it. Update it (same output)?" && run "$repo/tools/install-audio" --start
+      # The same output: the one just shown, the bus's own.
+      [[ $pin =~ ^[A-Za-z0-9._:-]+$ ]] || pin=""
+      confirm "This clone has a newer version of it. Update it (same output)?" \
+        && run "$repo/tools/install-audio" --start ${pin:+--output "$pin"}
     fi
   else
     explain "When set up, everything omarock plays (mpd, Spotify) goes into one output you pick, with one volume. It never moves to another output: if the selected output goes away, omarock waits, silent. (Inside, it's a PipeWire bus: audio/README.md.)"

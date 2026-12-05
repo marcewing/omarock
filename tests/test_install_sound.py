@@ -3,8 +3,9 @@
 program can make a PipeWire output and call it anything, a terminal's escape
 sequences included (one that writes the clipboard, say). ./install's sound
 step (taken from it, the rest stood in for) and tools/install-audio, each
-with a stand-in pactl listing such an output. Nothing here reaches PipeWire,
-systemd or your files.
+with a stand-in pactl listing such an output. And the sound step's update
+of the bus installed ("same output") is for the output it plays into.
+Nothing here reaches PipeWire, systemd or your files.
 
     python3 -I tests/test_install_sound.py
 """
@@ -81,7 +82,7 @@ def main():
         (home / "mpd.conf").write_text('audio_output {\n    target "omarock"\n}\n')
         env = dict(os.environ, HOME=str(home), PATH=f"{home / 'bin'}:{os.environ['PATH']}")
 
-        def step_bus(preset):
+        def step_bus(preset, current=True):
             prelude = (
                 "set -uo pipefail\n"
                 "bold= dim= reset= green= red= yellow=\n"
@@ -93,7 +94,8 @@ def main():
                 # As gum would show them, then the first one picked.
                 "choose() { shift 2; local i; for ((i = 2; i <= $#; i += 2)); do printf '      • %s\\n' \"${!i}\" >&2; done; printf '%s' \"$1\"; }\n"
                 "confirm() { printf '  ? %s\\n' \"$1\" >&2; }\n"
-                f"mpd_conf() {{ echo {home}/mpd.conf; }}; up_to_date() {{ :; }}; soloist_follow_bus() {{ :; }}\n")
+                f"mpd_conf() {{ echo {home}/mpd.conf; }}; up_to_date() {{ {'true' if current else 'false'}; }}; "
+                "soloist_follow_bus() { :; }\n")
             return subprocess.run(["bash", "-c", prelude + defs + "\nstep_bus\n"], env=env, capture_output=True,
                                   timeout=60)
 
@@ -105,6 +107,17 @@ def main():
             check(f"./install sound, with an output named with escape sequences ({what}): nothing raw on the terminal",
                   not raw(shown) and not raw(given) and "alsa_output.speakers" in given, f"{raw(shown)} {raw(given)} {shown!r}")
             (home / "given").unlink(missing_ok=True)
+
+        # An update of the bus installed ("same output") is for the output it
+        # plays into, as shown, whatever install-audio's record says.
+        (home / "share/audio").mkdir(parents=True)
+        (home / "share/audio/omarock-bus.conf").write_text('          target.object = "alsa_output.speakers"\n')
+        r = step_bus("", current=False)
+        given = (home / "given").read_text().split() if (home / "given").exists() else []
+        check("Update (same output) installs the bus for the output it plays into", given == ["--start", "--output", "alsa_output.speakers"],
+              f"{given} {r.stderr.decode(errors='replace')[-300:]!r}")
+        (home / "share/audio/omarock-bus.conf").unlink()
+        (home / "given").unlink(missing_ok=True)
 
         r = subprocess.run([str(INSTALL_AUDIO)], env=env, capture_output=True, timeout=60)
         said = r.stderr.decode(errors="replace")
