@@ -72,7 +72,7 @@ mpd with mpd's `null` output, or a private PipeWire.
 | `apple-bridge/` | The Apple Music bridge, a macOS app, and its API (`API.md`) |
 | `patches/` | The mpd-mpris patch that makes Apple Music's stream play well, and the mpd one (merged upstream) |
 | `tools/` | Installers (`install-audio`, `install-spotify`, `install-sxm`, `install-radio`, `update-soloist`, `build-mpd-mpris`; `pin-sxm` writes `sxm/requirements.txt`), CLIs (`omarock-am`, `omarock-sp`, `omarock-volume`, `omarock-account`, `omarock-sources`, `omarock-resolve`), how `./install` and `omarock-account` change your files (`omarock-files`), the panel's cover fetcher (`omarock-art`), and the test harness (`capture/`) |
-| `tests/` | node tests for the pure helpers, `test_art.py` for `tools/omarock-art`, `test_install_files.py` for how `./install` changes your files, `test_install_sound.py` for the sound step's output names, `test_install_sxm.py` for `tools/install-sxm`, `test_update_soloist.py` for `tools/update-soloist status`, and `test_units.py` for the user units' restarts |
+| `tests/` | node tests for the pure helpers, `test_art.py` for `tools/omarock-art`, `test_install_files.py` for how `./install` changes your files, `test_install_sound.py` for the sound step's output names, `test_install_sxm.py` for `tools/install-sxm`, `test_update_soloist.py` for `tools/update-soloist status`, `test_units.py` for the user units' restarts and isolated Python, and `test_cli_names.py` for names from outside in `omarock-sp` and `omarock-am` |
 
 ## How it works
 
@@ -483,7 +483,8 @@ python3 -I radio/test_relay.py                          # omarock-radio: public 
 python3 -I tests/test_install_sound.py                  # an output's name never reaches the terminal raw
 python3 -I tests/test_install_sxm.py                    # install-sxm: wheels only, your pip settings left out
 python3 -I tests/test_update_soloist.py                 # update-soloist status, cut short by a deadline
-python3 -I tests/test_units.py                          # the user units: restarts that back off
+python3 -I tests/test_units.py                          # the user units: restarts that back off, isolated Python
+python3 -I tests/test_cli_names.py                      # omarock-sp, omarock-am: a name's line breaks start no line
 python3 -I spotify/test_soloist_shim.py
 dbus-run-session -- python3 -I spotify/test_mpris.py
 apple-bridge/test-scripts.zsh                           # on a Mac: the bridge scripts

@@ -72,6 +72,10 @@ bridge_reach() {
   reach_opts=()
   [[ $addr == "$host" ]] || reach_opts=(--resolve "$host:$port:$([[ $addr == *:* ]] && echo "[$addr]" || echo "$addr")")
 }
+# Every string of an answer, a control character or line break in it made a
+# space: names from outside go into lines of text (jq -r), where one of their
+# own would start a line that isn't theirs (raw shows the answer as it came).
+CLEAN='walk(if type == "string" then gsub("[\\p{Cc}\\p{Zl}\\p{Zp}]"; " ") else . end)'
 call() {  # METHOD PATH [JSON]
   [[ -n $BRIDGE ]] || die "no bridge set up: put \"bridge\" in $CONFIG (apple-bridge/README.md), or set OMAROCK_BRIDGE"
   # Once a run: the name checked, and curl kept to the address it gave.
@@ -96,9 +100,9 @@ call() {  # METHOD PATH [JSON]
   code=${out##*$'\n'}
   out=${out%$'\n'*}
   if [[ $code != 2* ]]; then
-    die "$(jq -r '.error // empty' <<<"$out" 2>/dev/null || true) (HTTP $code)"
+    die "$(jq -r "(.error // empty) | tostring | $CLEAN" <<<"$out" 2>/dev/null || true) (HTTP $code)"
   fi
-  printf '%s\n' "$out"
+  if [[ -n ${RAW:-} ]]; then printf '%s\n' "$out"; else jq -c "$CLEAN" <<<"$out" 2>/dev/null || printf '%s\n' "$out"; fi
 }
 
 item() {  # KIND SOURCE ID → one item as JSON
@@ -296,7 +300,7 @@ case $cmd in
     mpc -q repeat off
     echo "Local music: the stream is out of mpd's queue"
     ;;
-  raw) call "${1:?METHOD}" "${2:?PATH}" "${@:3}" | jq . ;;
+  raw) RAW=1 call "${1:?METHOD}" "${2:?PATH}" "${@:3}" | jq . ;;
   -h|--help|help) sed -n '2,/^set -e/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
   *) die "unknown command $cmd (try --help)" ;;
 esac

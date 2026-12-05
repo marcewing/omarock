@@ -45,6 +45,10 @@ printable() {
     -e 's/\xe2\x80[\x8b-\x8f\xaa-\xae]//g' -e 's/\xe2\x81[\xa6-\xa9]//g'
 }
 die() { printf 'omarock-sp: %s\n' "$*" | printable >&2; exit 1; }
+# Every string of an answer, a control character or line break in it made a
+# space: names from outside go into lines of text (jq -r), where one of their
+# own would start a line that isn't theirs (raw shows the answer as it came).
+CLEAN='walk(if type == "string" then gsub("[\\p{Cc}\\p{Zl}\\p{Zp}]"; " ") else . end)'
 call() {  # METHOD PATH [JSON]
   local out code uid
   if uid=$(held_by_other "$BASE"); then die "another account (uid $uid) holds omarock-spotify's port ($BASE): not using it"; fi
@@ -52,8 +56,8 @@ call() {  # METHOD PATH [JSON]
     || die "can't reach omarock-spotify ($BASE): systemctl --user status omarock-spotify"
   code=${out##*$'\n'}
   out=${out%$'\n'*}
-  if [[ $code != 2* ]]; then die "$(jq -r '.error // .' <<<"$out" 2>/dev/null || echo "$out")"; fi
-  printf '%s' "$out"
+  if [[ $code != 2* ]]; then die "$(jq -r "(.error // .) | tostring | $CLEAN" <<<"$out" 2>/dev/null || echo "$out")"; fi
+  if [[ -n ${RAW:-} ]]; then printf '%s' "$out"; else jq -c "$CLEAN" <<<"$out" 2>/dev/null || printf '%s' "$out"; fi
 }
 show_status() {
   jq -r '
@@ -106,7 +110,7 @@ ok = bool(conf.get("clientId")) and all(len(v) == 1 for v in q.values())     and
 sys.exit(0 if ok else 1)' "$HOME/.config/omarock/spotify.json" || die "omarock-spotify's sign-in isn't Spotify's page for omarock's app: not opening it"
     echo "Opening Spotify's sign-in. If no browser opens, visit:"; echo "$url"
     xdg-open "$url" >/dev/null 2>&1 || true ;;
-  raw) call "${1:?METHOD}" "${2:?PATH}" "${@:3}" | jq . ;;
+  raw) RAW=1 call "${1:?METHOD}" "${2:?PATH}" "${@:3}" | jq . ;;
   -h|--help|help) sed -n '2,/^set -e/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
   *) die "unknown command $cmd (try --help)" ;;
 esac
