@@ -990,7 +990,11 @@ Panel {
     } else if (state === "stop" && was === "play") {
       if (apple.bridgeStatus.state === "playing" && mine) apple.pause()
     } else if (state === "play" && (apple.bridgeStatus.state === "paused" || !mine)) {
-      apple.post("/v1/resume", {}, apple.catchUp, true)
+      // Only while mpd still plays: paused again before the Mac answered,
+      // it stays paused.
+      apple.post("/v1/resume", {}, function(data, error) {
+        if (client.status.state === "play") apple.catchUp(data, error)
+      }, true)
     }
   }
 
