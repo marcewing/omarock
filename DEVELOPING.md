@@ -71,7 +71,7 @@ mpd with mpd's `null` output, or a private PipeWire.
 | `radio/` | omarock-radio, the relay mpd plays internet radio through: public servers only (below, "Stations, through public servers only") |
 | `apple-bridge/` | The Apple Music bridge, a macOS app, and its API (`API.md`) |
 | `patches/` | The mpd-mpris patch that makes Apple Music's stream play well, and the mpd one (merged upstream) |
-| `tools/` | Installers (`install-audio`, `install-spotify`, `install-sxm`, `update-soloist`, `build-mpd-mpris`; `pin-sxm` writes `sxm/requirements.txt`), CLIs (`omarock-am`, `omarock-sp`, `omarock-volume`, `omarock-account`, `omarock-sources`, `omarock-resolve`), the panel's cover fetcher (`omarock-art`), and the test harness (`capture/`) |
+| `tools/` | Installers (`install-audio`, `install-spotify`, `install-sxm`, `update-soloist`, `build-mpd-mpris`; `pin-sxm` writes `sxm/requirements.txt`), CLIs (`omarock-am`, `omarock-sp`, `omarock-volume`, `omarock-account`, `omarock-sources`, `omarock-resolve`), how `./install` and `omarock-account` change your files (`omarock-files`), the panel's cover fetcher (`omarock-art`), and the test harness (`capture/`) |
 | `tests/` | node tests for the pure helpers, `test_art.py` for `tools/omarock-art`, and `test_install_files.py` for how `./install` changes your files |
 
 ## How it works
@@ -256,20 +256,31 @@ mpd with mpd's `null` output, or a private PipeWire.
 - **Your own files and programs.** omarock changes only what it can show is
   its own, and only as it was checked:
   - Files you may keep as symlinks (a dotfiles manager's: mpd.conf,
-    bindings.lua, settings.json) are replaced through the link, which stays:
-    a new copy beside the file it leads to, with its mode, renamed over it all
-    at once, and only if it still holds what was read. Keys, tokens and
-    logins never go through a link (`write_private` refuses one).
+    bindings.lua, settings.json) are replaced through the link, which stays
+    (`tools/omarock-files`, for `./install` and `omarock-account`): a new copy
+    beside the file it leads to, under a name no one can guess and made only
+    if nothing has it, with the file's mode, group and access list (ACL; none
+    when it has none, not even one the folder's default ACL would give), is
+    swapped with it in one step (renameat2's `RENAME_EXCHANGE`). Then what that
+    displaced is checked: if it isn't what was read, as it was (an editor's
+    save, a new mode or ACL, in between), the two are swapped back, and the
+    file is left as it is. A file whose group or ACL a copy can't be given, or
+    that isn't yours, isn't rewritten. Keys, tokens and logins never go
+    through a link (`write_private` refuses one).
   - A settings.json or siriusxm.json that doesn't parse (a hand edit) isn't
     written over, which would lose the rest of it: the panel and the tools say
     so instead.
   - A drop-in of omarock's starts `# omarock:`. One of yours with the same
     name stays, and omarock's goes beside it as `omarock-NAME.conf`; only
-    omarock's are replaced or taken out.
-  - Making files yours alone is one `find` walk that never follows a link
-    (`chmod -R` follows one named to it), and for mpd's database, state and
-    sticker files, those files alone, not the folder they're in (often one
-    other programs share).
+    omarock's are replaced (swapped in, as above, so one of yours put there
+    meanwhile stays) or taken out.
+  - Making files yours alone is a walk that never follows a link (`chmod -R`
+    follows one named to it), and changes only folders, and files with no
+    other link, that are yours: a file with another name elsewhere (a hard
+    link) keeps its mode there. `./install` walks with file descriptors
+    (`tools/omarock-files private`), so nothing swapped in after it looked is
+    changed. For mpd's database, state and sticker files, those files alone,
+    not the folder they're in (often one other programs share).
   - Things are acted on by what they are, not by a name or a number that
     could be another's by then: Soloist's process by its unit's main pid, not
     by its name; mpd's songs by id (`mpd_deleteids`), not position; a setup

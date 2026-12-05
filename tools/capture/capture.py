@@ -48,8 +48,8 @@ PLUGIN_FILES = ["BarWidget.qml", "Panel.qml", "MpdClient.qml", "Mpd.js", "Player
                 "Settings.js", "Hints.js", "TimeMachine.js", "Keeper.js", "ChartStore.js", "ChartClient.qml", "YearPicker.qml",
                 "Setup.js", "SetupView.qml", "History.js", "HistoryClient.qml", "Paging.js", "Wave.js", "WavyOutline.qml", "Heard.js", "StdinProcess.qml", "ListenerCheck.qml",
                 "GuardedField.qml", "Editing.js", "Job.qml", "Reply.js", "Fetch.qml", "ArtCache.qml", "ArtStore.js", "CoverImage.qml",
-                "tools/omarock-account", "tools/omarock-sources", "tools/update-soloist", "tools/omarock-resolve", "tools/omarock-art",
-                "apple-bridge/app/project.yml"]
+                "tools/omarock-account", "tools/omarock-files", "tools/omarock-sources", "tools/update-soloist", "tools/omarock-resolve",
+                "tools/omarock-art", "apple-bridge/app/project.yml"]
 THEME = "/usr/share/omarchy/themes/ristretto/colors.toml"
 OUTPUT_COMMANDS = ("enableoutput", "disableoutput", "toggleoutput", "outputset")
 # The fake Apple Music bridge, when one runs: { port, log }.

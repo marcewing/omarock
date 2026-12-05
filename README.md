@@ -180,8 +180,13 @@ them for you alone:
 UMask=0077
 ```
 
-and `chmod -R go= ~/.config/mpd ~/.local/share/mpd ~/.local/state/mpd` makes
-what's there yours alone too.
+and this makes what's there yours alone too (folders, and files with no other
+link, so a file that's also somewhere else keeps its mode there):
+
+```bash
+find ~/.config/mpd ~/.local/share/mpd ~/.local/state/mpd -xdev \( -type d -o -type f -links 1 \) \
+  -user "$USER" -perm /077 -exec chmod go= {} +
+```
 
 omarock talks to mpd over a unix socket, and mpd should listen only there. mpd
 has no logins, so whoever can reach a TCP port of mpd's can read the queue (with

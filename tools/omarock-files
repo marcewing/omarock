@@ -1,0 +1,378 @@
+#!/usr/bin/python3 -I
+"""omarock-files: how ./install and omarock-account change your files.
+
+  omarock-files replace FILE   stdin: what FILE held when it was read, a NUL,
+                               then what it's to hold. FILE, or the file its
+                               symlink leads to (the link stays), is replaced,
+                               with its mode, group and access list (ACL), and
+                               only if it still holds what was read.
+  omarock-files create FILE    stdin: what FILE is to hold, yours alone (600).
+                               FILE, or the file its symlink leads to, isn't
+                               there yet.
+  omarock-files dropin FILE    stdin: a drop-in of omarock's (644), in place of
+                               an earlier one of omarock's (its first line
+                               "# omarock:"), never of anything else: a link, a
+                               file of yours.
+  omarock-files private PATH…  what's open to other accounts in each PATH (a
+                               folder, all that's in it) becomes yours alone
+                               (go=): folders, and files with no other link,
+                               that are yours and on PATH's filesystem. A link
+                               is never followed.
+  omarock-files open PATH…     the PATHs in which private would change something.
+
+The new copy is made beside the file, under a name no one can guess, made
+only if nothing has that name, then swapped with the file in one step
+(renameat2's RENAME_EXCHANGE). What that displaced is checked: if it isn't
+what was read, as it was (a save in an editor meanwhile, a new mode or ACL),
+the two are swapped back and the file is left as it is.
+
+Exit status: 0 done; 1 refused, saying why; 2 usage; 3 the file changed
+meanwhile and is left as it was (read it again to try again); 4 the file
+changed meanwhile and what was there couldn't be put back: the message says
+where it is.
+"""
+import ctypes
+import errno
+import os
+import secrets
+import signal
+import stat
+import sys
+
+ACL = "system.posix_acl_access"
+RENAME_NOREPLACE, RENAME_EXCHANGE = 1, 2
+_libc = ctypes.CDLL(None, use_errno=True)
+_renameat2 = _libc.renameat2
+_renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+_renameat2.restype = ctypes.c_int
+
+
+class Refused(Exception):
+    def __init__(self, message, code=1):
+        super().__init__(message)
+        self.code = code
+
+
+def rename2(dfd, old, new, flags):
+    if _renameat2(dfd, os.fsencode(old), dfd, os.fsencode(new), flags) != 0:
+        e = ctypes.get_errno()
+        raise OSError(e, os.strerror(e))
+
+
+def acl_of(fd):
+    try:
+        return os.getxattr(fd, ACL)
+    except OSError as e:
+        if e.errno in (errno.ENODATA, errno.EOPNOTSUPP):
+            return None
+        raise
+
+
+def meta(fd):
+    """What a copy carries over: type, mode, owner, group and ACL."""
+    st = os.fstat(fd)
+    return stat.S_IFMT(st.st_mode), stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid, acl_of(fd)
+
+
+def open_dir(path, shown):
+    try:
+        return os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError:
+        raise Refused("%s: its folder, %s, isn't there: left as it is" % (shown, path))
+
+
+def open_at(dfd, name):
+    """name in dfd, never through a link, and without hanging on a fifo."""
+    return os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC, dir_fd=dfd)
+
+
+def read_most(fd, most):
+    data = b""
+    while len(data) < most:
+        chunk = os.read(fd, most - len(data))
+        if not chunk:
+            break
+        data += chunk
+    return data
+
+
+def holds(fd, expected):
+    return read_most(fd, len(expected) + 1) == expected
+
+
+def staged(dfd, base, content, shown, like=None, mode=0o600):
+    """A new file beside base, under a name no one can guess, holding content:
+    with like's mode, group and ACL (like: meta() of the file it replaces), or
+    mode and no ACL, not even one the folder's default ACL gave it."""
+    for _ in range(20):
+        name = "%s.%s" % (base, secrets.token_hex(6))
+        try:
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=dfd)
+            break
+        except FileExistsError:
+            continue
+    else:
+        raise Refused("%s: no name was free for its new copy: left as it is" % shown)
+    try:
+        view = memoryview(content)
+        while view:
+            view = view[os.write(fd, view):]
+        acl = None
+        if like:
+            _, mode, _, gid, acl = like
+            if os.fstat(fd).st_gid != gid:
+                try:
+                    os.fchown(fd, -1, gid)
+                except PermissionError:
+                    raise Refused("%s belongs to a group a new copy can't have (%d): left as it is" % (shown, gid))
+        if acl:
+            try:
+                os.setxattr(fd, ACL, acl)
+            except OSError:
+                raise Refused("%s has an access list (ACL) a new copy couldn't be given: left as it is" % shown)
+        else:
+            try:
+                os.removexattr(fd, ACL)
+            except OSError as e:
+                if e.errno not in (errno.ENODATA, errno.EOPNOTSUPP):
+                    raise
+        os.fchmod(fd, mode)
+        if like and meta(fd)[1:] != (like[1], os.getuid(), like[3], like[4]):
+            raise Refused("%s's mode, group and ACL couldn't all be kept: left as it is" % shown)
+    except BaseException:
+        os.close(fd)
+        os.unlink(name, dir_fd=dfd)
+        raise
+    os.close(fd)
+    return name
+
+
+def renamed(dfd, name, base, flags, shown):
+    """rename2, with the new copy taken out again if it fails."""
+    try:
+        rename2(dfd, name, base, flags)
+    except OSError as e:
+        os.unlink(name, dir_fd=dfd)
+        if e.errno in (errno.ENOENT, errno.EEXIST):
+            raise Refused("%s changed meanwhile: left as it is" % shown, 3)
+        if e.errno in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP):
+            raise Refused("%s can't be replaced in one step on its filesystem: left as it is" % shown)
+        raise
+
+
+def swap(dfd, folder, name, base, shown, was, now):
+    """The new copy, name, in base's place, in one step; then what it displaced
+    is checked (was(fd)), and put back if it isn't what was read. now(fd): the
+    new copy, as it was made (so a write to it in between isn't lost)."""
+    renamed(dfd, name, base, RENAME_EXCHANGE, shown)
+    try:
+        fd = open_at(dfd, name)
+        try:
+            same = was(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        same = False
+    if same:
+        os.unlink(name, dir_fd=dfd)
+        return
+    kept = os.path.join(folder, name)
+    try:
+        rename2(dfd, name, base, RENAME_EXCHANGE)
+    except OSError:
+        raise Refused("%s changed while omarock replaced it, and couldn't be put back: what was there is in %s"
+                      % (shown, kept), 4)
+    try:
+        fd = open_at(dfd, name)
+        try:
+            ours = now(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        ours = False
+    if not ours:
+        raise Refused("%s changed meanwhile: left as it is (omarock's copy, written to meanwhile, is %s)"
+                      % (shown, kept), 4)
+    os.unlink(name, dir_fd=dfd)
+    raise Refused("%s changed meanwhile: left as it is" % shown, 3)
+
+
+def replace(path, data):
+    parts = data.split(b"\0")
+    if len(parts) != 2:
+        raise Refused("%s: what was read and what's to be written can't be told apart: left as it is" % path)
+    before, after = parts
+    target = os.path.realpath(path)
+    folder, base = os.path.split(target)
+    dfd = open_dir(folder, path)
+    try:
+        try:
+            fd = open_at(dfd, base)
+        except FileNotFoundError:
+            raise Refused("%s changed meanwhile: left as it is" % path, 3)
+        except OSError as e:
+            if e.errno == errno.ELOOP:
+                raise Refused("%s changed meanwhile: left as it is" % path, 3)
+            raise Refused("%s can't be read: left as it is" % path)
+        try:
+            old = meta(fd)
+            if old[0] != stat.S_IFREG:
+                raise Refused("%s doesn't lead to a file: left as it is" % path)
+            if old[2] != os.getuid():
+                raise Refused("%s isn't yours: left as it is" % path)
+            if not holds(fd, before):
+                raise Refused("%s changed meanwhile: left as it is" % path, 3)
+        finally:
+            os.close(fd)
+        if before == after:
+            return
+        name = staged(dfd, base, after, path, like=old)
+        swap(dfd, folder, name, base, path,
+             lambda fd: meta(fd) == old and holds(fd, before), lambda fd: holds(fd, after))
+    finally:
+        os.close(dfd)
+
+
+def create(path, data, mode=0o600):
+    target = os.path.realpath(path)
+    folder, base = os.path.split(target)
+    dfd = open_dir(folder, path)
+    try:
+        name = staged(dfd, base, data, path, mode=mode)
+        renamed(dfd, name, base, RENAME_NOREPLACE, path)
+    finally:
+        os.close(dfd)
+
+
+def omarocks(fd):
+    """A drop-in of omarock's: a file of yours whose first line says so."""
+    st = os.fstat(fd)
+    return stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and read_most(fd, 4096).startswith(b"# omarock:")
+
+
+def dropin(path, data):
+    # Its folder may be reached through a link (~/.config, kept with
+    # dotfiles), but the drop-in itself never is one.
+    folder, base = os.path.split(os.path.abspath(path))
+    dfd = open_dir(folder, path)
+    try:
+        try:
+            fd = open_at(dfd, base)
+        except FileNotFoundError:
+            name = staged(dfd, base, data, path, mode=0o644)
+            renamed(dfd, name, base, RENAME_NOREPLACE, path)
+            return
+        except OSError:
+            raise Refused("%s isn't omarock's: left as it is" % path)
+        try:
+            if not omarocks(fd):
+                raise Refused("%s isn't omarock's: left as it is" % path)
+        finally:
+            os.close(fd)
+        name = staged(dfd, base, data, path, mode=0o644)
+        swap(dfd, folder, name, base, path, omarocks, lambda fd: holds(fd, data))
+    finally:
+        os.close(dfd)
+
+
+def loose(st, me):
+    """Open to other accounts, and omarock's to close: a folder, or a file with
+    no other link (another link is another name for it, maybe outside
+    omarock's folders), of yours."""
+    return (st.st_uid == me and st.st_mode & 0o077
+            and (stat.S_ISDIR(st.st_mode) or (stat.S_ISREG(st.st_mode) and st.st_nlink == 1)))
+
+
+def tighten(dfd, name, seen, me):
+    """name in dfd, if it's still what was looked at (seen), yours alone. Opened
+    as a path only (O_PATH: a file you can't read is still reached, and a fifo
+    or device isn't opened), never through a link."""
+    try:
+        fd = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dfd)
+    except OSError:
+        return
+    try:
+        st = os.fstat(fd)
+        if (st.st_dev, st.st_ino) == (seen.st_dev, seen.st_ino) and loose(st, me):
+            os.chmod("/proc/self/fd/%d" % fd, stat.S_IMODE(st.st_mode) & ~0o077)
+    finally:
+        os.close(fd)
+
+
+def private(paths, change):
+    """Yields each path in which something is open to other accounts; with
+    change, makes it yours alone."""
+    me = os.getuid()
+    for path in paths:
+        try:
+            top = os.stat(path, follow_symlinks=False)
+        except OSError:
+            continue
+        found = False
+        if stat.S_ISDIR(top.st_mode):
+            for _, dirs, files, dfd in os.fwalk(path, follow_symlinks=False):
+                here = os.fstat(dfd)
+                if loose(here, me):
+                    found = True
+                    if not change:
+                        break
+                    os.fchmod(dfd, stat.S_IMODE(here.st_mode) & ~0o077)
+                for name in files + dirs:
+                    try:
+                        st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if st.st_dev != top.st_dev:
+                        if name in dirs:
+                            dirs.remove(name)
+                        continue
+                    if name in files and loose(st, me):
+                        found = True
+                        if not change:
+                            break
+                        tighten(dfd, name, st, me)
+                if found and not change:
+                    break
+        elif stat.S_ISREG(top.st_mode) and loose(top, me):
+            found = True
+            if change:
+                dfd = os.open(os.path.dirname(os.path.abspath(path)), os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+                try:
+                    tighten(dfd, os.path.basename(path), top, me)
+                finally:
+                    os.close(dfd)
+        if found:
+            yield path
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] not in ("replace", "create", "dropin", "private", "open") \
+            or (sys.argv[1] in ("replace", "create", "dropin") and len(sys.argv) != 3):
+        print(__doc__.split("\n\n")[1], file=sys.stderr)
+        return 2
+    what, args = sys.argv[1], sys.argv[2:]
+    if what in ("private", "open"):
+        for path in private(args, what == "private"):
+            if what == "open":
+                print(path)
+        return 0
+    data = sys.stdin.buffer.read()
+    # Nothing at all: what was read needs no change (or reading it failed,
+    # which its own command says).
+    if not data:
+        return 0
+    # The file is changed in one go, or not at all: a signal waits until it's done.
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
+    try:
+        {"replace": replace, "create": create, "dropin": dropin}[what](args[0], data)
+    except Refused as e:
+        print(e, file=sys.stderr)
+        return e.code
+    except OSError as e:
+        print("%s: %s: left as it is" % (args[0], e.strerror or e), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

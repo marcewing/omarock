@@ -284,15 +284,15 @@ print(json.dumps({"username": login.get("username", ""), "password": login.get("
     done
     [[ -n $conf ]] || { echo "omarock-account: mpd has no config of yours (run ./install)" >&2; exit 1; }
     cp -p "$conf" "$conf.before-omarock-$(date +%Y%m%d-%H%M%S)" || exit 1
-    python3 -I - "$conf" "$dir" <<'EOF' || exit 1
-import os, re, sys, tempfile
+    # The file a symlink leads to (a dotfiles manager's, say) is what's
+    # replaced, and the link stays: all at once, with mpd.conf's own mode,
+    # group and ACL (it can hold mpd's passwords), and only if it still holds
+    # what was read (omarock-files).
+    why=$(python3 -I - "$conf" "$dir" <<'EOF' | "$(dirname "$0")/omarock-files" replace "$conf" 2>&1 >/dev/null
+import re, sys
 path, folder = sys.argv[1], sys.argv[2]
 line = 'music_directory     "%s"\n' % folder.replace("\\", "\\\\").replace('"', '\\"')
-# The file a symlink leads to (a dotfiles manager's, say) is what's replaced,
-# and the link stays: all at once, with mpd.conf's own mode (it can hold mpd's
-# passwords), and only if it still holds what was read.
-target = os.path.realpath(path)
-before = open(target).read()
+before = open(path, newline="").read()
 lines = before.splitlines(True)
 for i, old in enumerate(lines):
     if re.match(r"\s*music_directory\s", old):
@@ -300,18 +300,9 @@ for i, old in enumerate(lines):
         break
 else:
     lines.insert(0, line)
-fd, tmp = tempfile.mkstemp(dir=os.path.dirname(target), prefix=os.path.basename(target) + ".")
-try:
-    with os.fdopen(fd, "w") as f:
-        f.write("".join(lines))
-    os.chmod(tmp, os.stat(target).st_mode & 0o7777)
-    if open(target).read() != before:
-        sys.exit("omarock-account: %s changed meanwhile: left as it is" % path)
-    os.replace(tmp, target)
-except BaseException:
-    os.unlink(tmp)
-    raise
+sys.stdout.buffer.write(before.encode() + b"\0" + "".join(lines).encode())
 EOF
+    ) || { [[ -z $why ]] || echo "omarock-account: $why" >&2; exit 1; }
     systemctl --user restart mpd || exit 1
     # mpd reads the new folder once it answers again.
     socket=${XDG_RUNTIME_DIR:-/run/user/$UID}/mpd/socket

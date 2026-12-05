@@ -21,10 +21,11 @@ private_file() {  # FILE WHAT [WHERE IT COMES FROM]: present and mode 600?
   ok "$2: $1 (mode 600)"
 }
 # PATH...: those (folders or files) in which something is open to other
-# accounts. A symlink is never followed.
+# accounts that omarock makes yours alone: folders, and files with no other
+# link, of yours (omarock-files). A symlink is never followed.
 open_to_others() {
   local d
-  for d; do [[ ! -L $d && -e $d && -n $(find "$d" -perm /077 ! -type l -print -quit 2>/dev/null) ]] && printf '%s\n' "${d/#"$HOME"/\~}"; done
+  "$(dirname "$0")/omarock-files" open "$@" | while IFS= read -r d; do printf '%s\n' "${d/#"$HOME"/\~}"; done
 }
 conf_value() { grep -E "^[[:space:]]*$2[[:space:]]" "$1" 2>/dev/null | head -1 | sed -E 's/^[[:space:]]*[a-z_]+[[:space:]]+"?([^"]*)"?.*/\1/'; }
 # X-Omarock: omarock's own services answer only requests that carry it. A

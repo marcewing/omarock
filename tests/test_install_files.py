@@ -1,52 +1,136 @@
 #!/usr/bin/env python3
-"""Test how ./install changes your files: its helpers, taken from it, in a
-scratch home. Nothing here touches your own files, mpd or services.
+"""Test how ./install changes your files, with install's own functions, in a
+scratch home, with stand-ins for systemctl, mpd, mpc and the rest first on the
+PATH. Nothing here touches your own files, mpd or services.
 
 - A file you keep as a symlink (a dotfiles manager's) stays one: the file it
-  leads to is what's replaced, all at once, with its mode.
+  leads to is what's replaced, with its mode, group and ACL, and only if it
+  still holds what was read; a save in between is never lost.
 - Keys, tokens and logins never go through a link, and nothing is written
   empty.
 - A settings file that doesn't parse isn't written over.
-- A drop-in of yours with omarock's name stays; omarock's goes beside it.
+- A drop-in of yours with omarock's name stays; omarock's goes beside it, and
+  one of yours put there meanwhile stays.
 - Taking omarock's key out leaves any lines of yours between its markers.
 - mpd's database, state and sticker files are made private alone, not the
-  folders they're in, and a symlinked folder isn't followed.
+  folders they're in, a symlinked folder isn't followed, and a file with
+  another link keeps its mode.
+- No mpd.conf.new: nothing of yours by that name is lost, and no copy of
+  mpd.conf is left for others to read.
+- The steps: mpd's music folder said changed only when it is; mpd's proxy,
+  crash and mpd-mpris drop-ins; Spotify and SiriusXM left on at each login;
+  Soloist installed only as it was shown; the pairing's firewall sweep.
 
     python3 -I tests/test_install_files.py
 """
+import json
 import os
 import re
+import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-INSTALL = HERE.parent / "install"
+ROOT = HERE.parent
+INSTALL = ROOT / "install"
 failures = []
 
-NAMES = ["ok", "bad", "note", "matches", "swap_in", "write_private", "write_settings",
+NAMES = ["ok", "bad", "note", "matches", "replace_file", "write_private", "edit_settings",
          "settings_unreadable", "dropin_at", "put_dropin", "conf_value", "set_conf_value", "key_out",
-         "mpd_dirs", "open_to_others"]
+         "mpd_dirs", "open_to_others", "own_private", "mpd_tcp", "mpd_socket_undo", "mpd_conf_undo",
+         "mpris_unsocketed", "mpris_socket", "sweep_pairing_rules", "cleanup_firewall", "soloist_offer",
+         "step_soloist"]
+ACL = "system.posix_acl_access"
+
+STUBS = {
+    # systemctl: logs what it's asked, and answers from $HOME/.sys: UNIT.active,
+    # UNIT.enabled, and UNIT.PROPERTY for show.
+    "systemctl": r'''#!/bin/bash
+printf '%s\n' "$*" >>"$HOME/systemctl.log"
+user=false
+[[ ${1:-} == --user ]] && { user=true; shift; }
+cmd=${1:-}; shift
+units=() now=false prop=""
+while (($#)); do
+  case $1 in
+    -p) prop=$2; shift ;;
+    --now) now=true ;;
+    -*) ;;
+    *) units+=("$1") ;;
+  esac
+  shift
+done
+$user || exit 3
+case $cmd in
+  is-active) for u in "${units[@]}"; do [[ -e $HOME/.sys/$u.active ]] || exit 3; done ;;
+  is-enabled) for u in "${units[@]}"; do [[ -e $HOME/.sys/$u.enabled ]] || exit 1; done ;;
+  show) [[ -f $HOME/.sys/${units[0]}.$prop ]] && cat "$HOME/.sys/${units[0]}.$prop" ;;
+  show-environment) cat "$HOME/.sys/environment" 2>/dev/null ;;
+  enable) for u in "${units[@]}"; do touch "$HOME/.sys/$u.enabled"; $now && touch "$HOME/.sys/$u.active"; done ;;
+  disable) for u in "${units[@]}"; do rm -f "$HOME/.sys/$u.enabled"; $now && rm -f "$HOME/.sys/$u.active"; done ;;
+  start | restart) for u in "${units[@]}"; do touch "$HOME/.sys/$u.active"; done ;;
+esac
+exit 0
+''',
+    "mpc": r'''#!/bin/bash
+printf '%s %s\n' "${MPD_HOST:-}" "$*" >>"$HOME/mpc.log"
+case "$*" in *stats*) echo "Songs: 5" ;; esac
+exit 0
+''',
+    "mpd": '#!/bin/sh\necho "Music Player Daemon 0.24.16"\n',
+    "pacman": "#!/bin/sh\nexit 0\n",
+    "xdg-user-dir": '#!/bin/sh\necho "$HOME/Music"\n',
+    "ss": "#!/bin/sh\nexit 0\n",
+    "hyprctl": "#!/bin/sh\nexit 1\n",
+    "journalctl": "#!/bin/sh\nexit 0\n",
+    "omarchy": "#!/bin/sh\nexit 0\n",
+    "gum": "#!/bin/sh\nexit 1\n",
+    "getent": "#!/bin/sh\nexit 2\n",
+    "sudo": '#!/bin/sh\necho "sudo $*" >>"$HOME/sudo.log"\nexit 1\n',
+    "curl": '#!/bin/sh\necho "curl $*" >>"$HOME/curl.log"\ncat "$HOME/.curl-reply" 2>/dev/null\n',
+}
+
+# A stand-in for renameat2, loaded first: before the first exchange
+# (RENAME_EXCHANGE) it writes OMAROCK_TEST_WRITE over the file being replaced,
+# as an editor's save landing at that moment would; with
+# OMAROCK_TEST_EXCHANGE=stuck the second exchange (the one putting it back)
+# fails.
+SHIM = r'''
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+static int calls;
+int renameat2(int od, const char *op, int nd, const char *np, unsigned int flags) {
+    static int (*real)(int, const char *, int, const char *, unsigned int);
+    if (!real) real = dlsym(RTLD_NEXT, "renameat2");
+    const char *mode = getenv("OMAROCK_TEST_EXCHANGE");
+    if (mode && (flags & 2)) {
+        calls++;
+        if (calls == 1) {
+            const char *text = getenv("OMAROCK_TEST_WRITE");
+            int fd = openat(nd, np, O_WRONLY | O_TRUNC);
+            if (fd >= 0) { if (write(fd, text, strlen(text)) < 0) {} close(fd); }
+        } else if (calls == 2 && strcmp(mode, "stuck") == 0) {
+            errno = EPERM;
+            return -1;
+        }
+    }
+    return real(od, op, nd, np, flags);
+}
+'''
 
 
-def functions():
-    """The helpers' definitions, as install has them."""
-    lines = INSTALL.read_text().splitlines()
-    out, i = [], 0
-    while i < len(lines):
-        m = re.match(r"^([a-z_]+)\(\) *\{(.*)$", lines[i])
-        if m and m.group(1) in NAMES:
-            if m.group(2).rstrip().endswith("}"):
-                out.append(lines[i])
-            else:
-                j = i
-                while lines[j] != "}":
-                    j += 1
-                out.extend(lines[i:j + 1])
-                i = j
-        i += 1
-    return "\n".join(out)
+def flat(text):
+    """explain's paragraphs, unfolded (fold breaks a long path anywhere)."""
+    return re.sub(r"\n  ", "", text)
 
 
 def check(what, ok, detail=""):
@@ -55,150 +139,493 @@ def check(what, ok, detail=""):
         failures.append(what)
 
 
+def acl(path):
+    try:
+        return os.getxattr(path, ACL)
+    except OSError:
+        return None
+
+
+def getfacl(path):
+    return subprocess.run(["getfacl", "-c", "-p", "-n", str(path)], capture_output=True, text=True).stdout
+
+
+class Home:
+    """A scratch home, its stand-ins, and install's functions, sourced."""
+
+    def __init__(self, root, name):
+        self.home = Path(root) / name
+        self.home.mkdir()
+        self.home.chmod(0o700)
+        self.bin = self.home / "stub-bin"
+        self.bin.mkdir()
+        for name, script in STUBS.items():
+            (self.bin / name).write_text(script)
+            (self.bin / name).chmod(0o755)
+        (self.home / ".sys").mkdir()
+        self.run_dir = self.home / "run"
+        self.run_dir.mkdir(mode=0o700)
+        self.answers = self.home / "answers"
+        self.answers.write_text("")
+        self.tmp = self.home / "tmp"
+        self.tmp.mkdir()
+
+    def sys(self, name, value=""):
+        (self.home / ".sys" / name).write_text(value)
+
+    def sh(self, script, stdin="", answers="", env=None):
+        self.answers.write_text(answers)
+        e = dict(os.environ, HOME=str(self.home), PATH=f"{self.bin}:{os.environ['PATH']}",
+                 XDG_RUNTIME_DIR=str(self.run_dir), OMAROCK_INSTALL_ANSWERS=str(self.answers),
+                 TMPDIR=str(self.tmp), LANG="C.UTF-8")
+        for k in ("XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "MPD_HOST", "LD_PRELOAD"):
+            e.pop(k, None)
+        e.update(env or {})
+        prelude = (f'source <(sed \'$d\' "{INSTALL}")\nrepo="{ROOT}"\n'
+                   f"key_begin='-- omarock: begin' key_end='-- omarock: end' bindings={self.home}/bindings.lua\n")
+        return subprocess.run(["bash", "-c", prelude + script], input=stdin, env=e, cwd=ROOT,
+                              capture_output=True, text=True, timeout=120)
+
+    def log(self, name):
+        p = self.home / name
+        return p.read_text() if p.exists() else ""
+
+
+def compile_shim(tmp):
+    so = Path(tmp) / "exchange-shim.so"
+    src = Path(tmp) / "exchange-shim.c"
+    src.write_text(SHIM)
+    r = subprocess.run(["cc", "-shared", "-fPIC", "-o", str(so), str(src), "-ldl"], capture_output=True, text=True)
+    return so if r.returncode == 0 else None
+
+
+def files(tmp):
+    """Unit helpers: links, keys, settings, drop-ins, the key, mpd's files."""
+    h = Home(tmp, "files")
+    home = h.home
+    dots = home / "dotfiles"
+    dots.mkdir()
+
+    # mpd.conf as a dotfiles link: replaced through it.
+    conf_real = dots / "mpd.conf"
+    conf_real.write_text('music_directory "~/Music"\nbind_to_address "/run/x/mpd/socket"\nbind_to_address "localhost"\n')
+    conf_real.chmod(0o640)
+    conf = home / "mpd.conf"
+    conf.symlink_to(conf_real)
+    r = h.sh(f'mpd_tcp "{conf}" edit | replace_file "{conf}"')
+    check("replace_file: a symlinked mpd.conf stays a link, the file it leads to replaced, its mode kept",
+          r.returncode == 0 and conf.is_symlink() and '# omarock (socket only): bind_to_address "localhost"' in conf_real.read_text()
+          and conf_real.stat().st_mode & 0o777 == 0o640, r.stdout + r.stderr)
+    plain = home / "plain.conf"
+    plain.write_text("old\n")
+    plain.chmod(0o600)
+    r = h.sh(f'printf "old\\n\\0new\\n" | replace_file "{plain}"')
+    check("replace_file: a plain file is replaced, its mode kept",
+          plain.read_text() == "new\n" and plain.stat().st_mode & 0o777 == 0o600, r.stderr)
+    r = h.sh(f'printf "older\\n\\0new\\n" | replace_file "{plain}"; echo "rc=$?"')
+    check("replace_file: a file that no longer holds what was read is left as it is, and said",
+          plain.read_text() == "new\n" and "rc=3" in r.stdout and "changed meanwhile" in r.stdout, r.stdout + r.stderr)
+
+    # Keys: never through a link, never empty.
+    cfg = home / ".config/omarock"
+    cfg.mkdir(parents=True)
+    cfg.chmod(0o700)
+    target = dots / "token-elsewhere"
+    target.write_text("theirs\n")
+    (cfg / "bridge-token").symlink_to(target)
+    r = h.sh(f'printf secret | write_private "{cfg}/bridge-token"')
+    check("write_private: a key isn't written through a symlink",
+          r.returncode != 0 and target.read_text() == "theirs\n" and "symlink" in r.stdout, r.stdout + r.stderr)
+    (cfg / "bridge-token").unlink()
+    r = h.sh(f'printf secret | write_private "{cfg}/bridge-token"')
+    check("write_private: a key is written 600",
+          r.returncode == 0 and (cfg / "bridge-token").read_text() == "secret"
+          and (cfg / "bridge-token").stat().st_mode & 0o777 == 0o600, r.stderr)
+    r = h.sh(f'printf "" | write_private "{cfg}/bridge-token"')
+    check("write_private: nothing on stdin leaves the key as it was",
+          r.returncode != 0 and (cfg / "bridge-token").read_text() == "secret", r.stderr)
+    check("and leaves no temporary file behind", sorted(p.name for p in cfg.iterdir()) == ["bridge-token"],
+          sorted(p.name for p in cfg.iterdir()))
+
+    # settings.json: through a link; not over one that doesn't parse.
+    settings_real = dots / "settings.json"
+    settings_real.write_text('{"radio": true}\n')
+    settings = cfg / "settings.json"
+    settings.symlink_to(settings_real)
+    r = h.sh(f'edit_settings "{settings}" \'.[$k] = $v\' radio <<<false')
+    check("edit_settings: a symlinked settings.json stays a link, the file it leads to written",
+          r.returncode == 0 and settings.is_symlink() and json.loads(settings_real.read_text()) == {"radio": False},
+          r.stdout + r.stderr)
+    settings.unlink()
+    settings.symlink_to(home / "gone/settings.json")
+    r = h.sh(f'edit_settings "{settings}" \'.[$k] = $v\' radio <<<false')
+    check("edit_settings: a link into a folder that isn't there is left alone",
+          r.returncode != 0 and not (home / "gone").exists(), r.stdout + r.stderr)
+    settings.unlink()
+    r = h.sh(f'edit_settings "{settings}" \'.[$k] = $v\' radio <<<true')
+    check("edit_settings: a new settings.json is yours alone",
+          r.returncode == 0 and json.loads(settings.read_text()) == {"radio": True}
+          and settings.stat().st_mode & 0o777 == 0o600, r.stdout + r.stderr)
+    settings.write_text('{"radio": true,}\n')
+    r = h.sh(f'settings_unreadable "{settings}"')
+    check("settings_unreadable: a hand edit that doesn't parse is caught, and said",
+          r.returncode == 0 and "isn't valid JSON" in r.stdout, r.stdout)
+    r = h.sh(f'edit_settings "{settings}" \'.[$k] = $v\' radio <<<false')
+    check("edit_settings: nor written over", r.returncode != 0 and settings.read_text() == '{"radio": true,}\n',
+          r.stdout)
+    settings.write_text('{"radio": true}\n')
+    check("and a good one isn't", h.sh(f'settings_unreadable "{settings}"').returncode != 0)
+    settings.write_text("")
+    check("nor an empty one", h.sh(f'settings_unreadable "{settings}"').returncode != 0)
+
+    # Drop-ins: yours stays, omarock's goes beside it.
+    d = home / ".config/systemd/user/mpd.service.d"
+    d.mkdir(parents=True)
+    r = h.sh(f'dropin_at "{d}" private.conf')
+    check("dropin_at: no file there: omarock's own name", r.stdout.strip() == f"{d}/private.conf", r.stdout)
+    (d / "private.conf").write_text("[Service]\nPrivateTmp=yes\n")
+    r = h.sh(f'dropin_at "{d}" private.conf')
+    check("dropin_at: a drop-in of yours with that name: omarock's goes beside it",
+          r.stdout.strip() == f"{d}/omarock-private.conf", r.stdout)
+    r = h.sh(f'printf "# omarock: x\\n" | put_dropin "{d}/private.conf"')
+    check("put_dropin: never writes over yours",
+          r.returncode != 0 and (d / "private.conf").read_text() == "[Service]\nPrivateTmp=yes\n", r.stdout)
+    r = h.sh(f'printf "# omarock: one\\n" | put_dropin "{d}/omarock-private.conf" && '
+             f'printf "# omarock: two\\n" | put_dropin "{d}/omarock-private.conf"')
+    check("put_dropin: writes and replaces omarock's own, 644",
+          r.returncode == 0 and (d / "omarock-private.conf").read_text() == "# omarock: two\n"
+          and (d / "omarock-private.conf").stat().st_mode & 0o777 == 0o644, r.stderr)
+    (d / "restart.conf").symlink_to(dots / "restart.conf")
+    r = h.sh(f'printf "# omarock: x\\n" | put_dropin "{d}/restart.conf"')
+    check("put_dropin: nor through a link", r.returncode != 0 and not (dots / "restart.conf").exists(), r.stdout)
+
+    # A drop-in of yours put where omarock's is, while put_dropin waits for what
+    # it writes: it stays.
+    ours = d / "omarock-race.conf"
+    ours.write_text("# omarock: before\n")
+    fifo = home / "held"
+    os.mkfifo(fifo)
+    e = dict(os.environ, HOME=str(home), PATH=f"{h.bin}:{os.environ['PATH']}", OMAROCK_INSTALL_ANSWERS=str(h.answers))
+    p = subprocess.Popen(["bash", "-c", f'source <(sed \'$d\' "{INSTALL}")\nrepo="{ROOT}"\nput_dropin "{ours}" <"{fifo}"'],
+                         env=e, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    with open(fifo, "w") as w:
+        w.write("# omarock: after\n")
+        w.flush()
+        time.sleep(1.5)
+        ours.write_text("[Service]\nMine=yes\n")
+    out = p.communicate(timeout=30)[0]
+    check("put_dropin: a drop-in of yours that lands there meanwhile is never written over",
+          p.returncode != 0 and ours.read_text() == "[Service]\nMine=yes\n" and "isn't omarock's" in out
+          and sorted(x.name for x in d.iterdir() if x.name.startswith("omarock-race")) == ["omarock-race.conf"],
+          out + repr(ours.read_text()))
+
+    # mpd.conf's music folder through a link.
+    conf_real.write_text('music_directory "~/Music"\n')
+    r = h.sh(f'set_conf_value "{conf}" music_directory "/music"')
+    check("set_conf_value: through the link, which stays, its mode kept",
+          r.returncode == 0 and conf.is_symlink() and '"/music"' in conf_real.read_text()
+          and conf_real.stat().st_mode & 0o777 == 0o640, r.stderr)
+
+    # The key: omarock's lines out, yours between them kept.
+    bind_real = dots / "bindings.lua"
+    bind_real.write_text('o.bind("SUPER + A", "a", "a")\n\n-- omarock: begin\n'
+                         'o.bind("SUPER + CTRL + M", "omarock", "omarchy-shell shell toggle marcewing.omarock")\n'
+                         'o.bind("SUPER + B", "mine", "mine")\n-- omarock: end\n')
+    (home / "bindings.lua").symlink_to(bind_real)
+    r = h.sh("key_out")
+    check("key_out: omarock's lines go, a line of yours between its markers stays, through the link",
+          r.returncode == 0 and (home / "bindings.lua").is_symlink()
+          and bind_real.read_text() == 'o.bind("SUPER + A", "a", "a")\n\no.bind("SUPER + B", "mine", "mine")\n',
+          repr(bind_real.read_text()) + r.stderr)
+    bind_real.write_text('o.bind("SUPER + A", "a", "a")\n\n-- omarock: begin\n'
+                         'o.bind("SUPER + CTRL + M", "omarock", "omarchy-shell shell toggle marcewing.omarock")\n'
+                         '-- omarock: end\n')
+    r = h.sh("key_out")
+    check("key_out: with only omarock's lines, they go with the blank line above them",
+          bind_real.read_text() == 'o.bind("SUPER + A", "a", "a")\n', repr(bind_real.read_text()))
+    r = h.sh("key_out")
+    check("key_out: with none, nothing changes", r.returncode == 0 and bind_real.read_text() == 'o.bind("SUPER + A", "a", "a")\n',
+          r.stdout + r.stderr)
+
+    # mpd's files: those alone, not the folder they share.
+    share = home / ".local/share"
+    (share / "other-app").mkdir(parents=True)
+    (share / "other-app/data").write_text("x")
+    (share / "mpd.db").write_text("db")
+    playlists = home / ".config/mpd/playlists"
+    playlists.mkdir(parents=True)
+    mconf = home / ".config/mpd/mpd.conf"
+    mconf.write_text(f'music_directory "~/Music"\nplaylist_directory "~/.config/mpd/playlists"\n'
+                     f'db_file "~/.local/share/mpd.db"\nstate_file "~/.local/state/mpd/state"\n')
+    r = h.sh(f'mpd_dirs "{mconf}"')
+    got = r.stdout.split()
+    check("mpd_dirs: the database file alone, not the folder other programs share",
+          f"{share}/mpd.db" in got and str(share) not in got and f"{home}/.config/mpd" in got, got)
+    linked = home / "linked"
+    linked.symlink_to(share / "other-app")
+    (share / "other-app/data").chmod(0o644)
+    (share / "mpd.db").chmod(0o644)
+    r = h.sh(f'open_to_others "{linked}" "{share}/mpd.db"')
+    check("open_to_others: a symlinked folder isn't followed; a file is looked at itself",
+          r.stdout.split() == [f"{share}/mpd.db"], r.stdout)
+
+
+def access(tmp):
+    """M9: a replaced file keeps its group and ACL, and gets none it didn't have."""
+    h = Home(tmp, "access")
+    home = h.home
+    dots = home / "dots"
+    dots.mkdir()
+    nobody = 65534
+    conf_real = dots / "mpd.conf"
+    conf_real.write_text('music_directory "~/Music"\npassword "pw@read"\n')
+    conf_real.chmod(0o640)
+    subprocess.run(["setfacl", "-m", f"u:{nobody}:r,g::-,m::r", str(conf_real)], check=True)
+    before = getfacl(conf_real)
+    conf = home / "mpd.conf"
+    conf.symlink_to(conf_real)
+    r = h.sh(f'set_conf_value "{conf}" music_directory "/music"')
+    check("set_conf_value: the file's ACL comes with it (a named reader kept, the group still kept out)",
+          r.returncode == 0 and '"/music"' in conf_real.read_text() and getfacl(conf_real) == before,
+          r.stdout + r.stderr + getfacl(conf_real))
+
+    # A folder whose default ACL names another reader, and a file with no ACL.
+    shared = home / "shared"
+    shared.mkdir()
+    subprocess.run(["setfacl", "-d", "-m", f"u:{nobody}:r", str(shared)], check=True)
+    plain = shared / "mpd.conf"
+    plain.write_text('music_directory "~/Music"\n')
+    os.removexattr(plain, ACL) if acl(plain) else None
+    plain.chmod(0o640)
+    r = h.sh(f'set_conf_value "{plain}" music_directory "/music"')
+    check("set_conf_value: a file with no ACL gets none from its folder's default ACL, its mode kept",
+          r.returncode == 0 and '"/music"' in plain.read_text() and acl(plain) is None
+          and plain.stat().st_mode & 0o777 == 0o640, r.stdout + r.stderr + getfacl(plain))
+
+    groups = [g for g in os.getgroups() if g != os.getgid()]
+    if groups:
+        g = groups[0]
+        grouped = home / "grouped.conf"
+        grouped.write_text("a\n")
+        os.chown(grouped, -1, g)
+        grouped.chmod(0o640)
+        r = h.sh(f'printf "a\\n\\0b\\n" | replace_file "{grouped}"')
+        check("replace_file: the file's group comes with it",
+              r.returncode == 0 and grouped.read_text() == "b\n" and grouped.stat().st_gid == g, r.stdout + r.stderr)
+    else:
+        print("skip the group check: this account has no other group")
+
+    # The key's file, and omarock-account's music folder, the same way.
+    bind_real = dots / "bindings.lua"
+    bind_real.write_text('x\n\n-- omarock: begin\no.bind("SUPER + CTRL + M", "omarock", "t")\n-- omarock: end\n')
+    bind_real.chmod(0o644)
+    subprocess.run(["setfacl", "-m", f"u:{nobody}:-", str(bind_real)], check=True)
+    before = getfacl(bind_real)
+    (home / "bindings.lua").symlink_to(bind_real)
+    r = h.sh("key_out")
+    check("key_out: the bindings' ACL comes with them", bind_real.read_text() == "x\n" and getfacl(bind_real) == before,
+          r.stdout + r.stderr + getfacl(bind_real))
+
+    mconf_dir = home / ".config/mpd"
+    mconf_dir.mkdir(parents=True)
+    mconf = mconf_dir / "mpd.conf"
+    mconf.write_text('music_directory "~/Music"\npassword "pw@read"\n')
+    mconf.chmod(0o640)
+    subprocess.run(["setfacl", "-m", f"u:{nobody}:r,g::-,m::r", str(mconf)], check=True)
+    before = getfacl(mconf)
+    (home / "Tunes").mkdir()
+    cfg = home / ".config/omarock"
+    cfg.mkdir(parents=True)
+    (cfg / "settings.json").write_text(json.dumps({"socket": "~/.mpd/socket"}))
+    e = dict(os.environ, HOME=str(home), PATH=f"{h.bin}:{os.environ['PATH']}", XDG_RUNTIME_DIR=str(h.run_dir))
+    e.pop("XDG_CONFIG_HOME", None)
+    r = subprocess.run([str(ROOT / "tools/omarock-account"), "music-folder"], input=f"{home}/Tunes\n", env=e,
+                       capture_output=True, text=True, timeout=60)
+    check("omarock-account music-folder: mpd.conf's ACL comes with it",
+          r.returncode == 0 and f'"{home}/Tunes"' in mconf.read_text() and getfacl(mconf) == before,
+          r.stdout + r.stderr + getfacl(mconf))
+
+
+def exchanged(tmp, shim):
+    """M10: what's replaced is swapped in, and a save that landed in between is kept."""
+    if not shim:
+        print("skip the exchange checks: no C compiler")
+        return
+    h = Home(tmp, "exchange")
+    home = h.home
+    conf = home / "mpd.conf"
+    conf.write_text('music_directory "~/Music"\n')
+    hook = {"LD_PRELOAD": str(shim), "OMAROCK_TEST_EXCHANGE": "change", "OMAROCK_TEST_WRITE": 'music_directory "~/Mine"\n'}
+    r = h.sh(f'set_conf_value "{conf}" music_directory "/music"; echo "rc=$?"', env=hook)
+    check("set_conf_value: a save landing as it's replaced stays, and it says so",
+          conf.read_text() == 'music_directory "~/Mine"\n' and "changed meanwhile" in r.stdout and "rc=0" not in r.stdout
+          and sorted(p.name for p in home.iterdir() if p.name.startswith("mpd.conf")) == ["mpd.conf"],
+          r.stdout + r.stderr + repr(conf.read_text()))
+    conf.write_text('music_directory "~/Music"\n')
+    r = h.sh(f'set_conf_value "{conf}" music_directory "/music"; echo "rc=$?"', env=dict(hook, OMAROCK_TEST_EXCHANGE="stuck"))
+    kept = [p for p in home.iterdir() if p.name.startswith("mpd.conf.")]
+    check("set_conf_value: one that can't be put back is kept, and where is said",
+          "rc=4" in r.stdout and len(kept) == 1 and kept[0].read_text() == 'music_directory "~/Mine"\n'
+          and str(kept[0]) in r.stdout, r.stdout + r.stderr)
+
+    cfg = home / ".config/omarock"
+    cfg.mkdir(parents=True)
+    settings = cfg / "settings.json"
+    settings.write_text('{"radio": true}\n')
+    r = h.sh(f'edit_settings "{settings}" \'.[$k] = $v\' spotify <<<true',
+             env=dict(hook, OMAROCK_TEST_WRITE='{"radio": true, "lookup": "spotify"}\n'))
+    check("edit_settings: a save landing as it writes is kept, and the setting made on it",
+          r.returncode == 0 and json.loads(settings.read_text()) == {"radio": True, "lookup": "spotify", "spotify": True},
+          r.stdout + r.stderr + settings.read_text())
+
+    d = home / ".config/systemd/user/mpd.service.d"
+    d.mkdir(parents=True)
+    (d / "restart.conf").write_text("# omarock: one\n")
+    r = h.sh(f'printf "# omarock: two\\n" | put_dropin "{d}/restart.conf"',
+             env=dict(hook, OMAROCK_TEST_WRITE="[Service]\nRestart=always\n"))
+    check("put_dropin: a drop-in of yours landing as it's replaced stays",
+          r.returncode != 0 and (d / "restart.conf").read_text() == "[Service]\nRestart=always\n", r.stdout + r.stderr)
+
+
+def no_new(tmp):
+    """M11, M12: no mpd.conf.new, so none of yours lost and no copy left open."""
+    h = Home(tmp, "nonew")
+    home = h.home
+    conf = home / "mpd.conf"
+    conf.write_text('music_directory "~/Music"\n# omarock: a unix socket (Omarchy\'s bar can\'t use TCP)\n'
+                    'bind_to_address "/run/u/mpd/socket"\nbind_to_address "0.0.0.0"\n')
+    conf.chmod(0o600)
+    mine = home / "mpd.conf.new"
+    mine.write_text("mine\n")
+    r = h.sh(f'umask 022; mpd_tcp "{conf}" edit >/dev/null; mpd_socket_undo "{conf}" after >/dev/null; '
+             f'mpd_conf_undo "{conf}" edit >/dev/null')
+    check("mpd.conf's edits write nothing beside it: a mpd.conf.new of yours stays, and no copy is left for others",
+          mine.read_text() == "mine\n" and sorted(p.name for p in home.iterdir() if p.name.startswith("mpd.conf"))
+          == ["mpd.conf", "mpd.conf.new"], r.stdout + r.stderr + str(sorted(p.name for p in home.iterdir())))
+    r = h.sh(f'umask 022; mpd_tcp "{conf}" edit | replace_file "{conf}"')
+    check("and the edit replaces mpd.conf, kept 600, yours left as it was",
+          r.returncode == 0 and "0.0.0.0" in conf.read_text() and conf.read_text().count("# omarock (socket only)") == 1
+          and conf.stat().st_mode & 0o777 == 0o600 and mine.read_text() == "mine\n", r.stdout + r.stderr)
+
+
+def private_walk(tmp):
+    """M14: making omarock's files yours alone leaves a file with another link."""
+    h = Home(tmp, "walk")
+    home = h.home
+    outside = home / "Shared/song.txt"
+    outside.parent.mkdir()
+    outside.write_text("x")
+    outside.chmod(0o644)
+    cache = home / ".cache/omarock"
+    cache.mkdir(parents=True)
+    os.link(outside, cache / "linked")
+    (cache / "mine").write_text("y")
+    (cache / "mine").chmod(0o644)
+    (cache / "sub").mkdir(mode=0o755)
+    (cache / "sub").chmod(0o755)
+    (cache / "to-outside").symlink_to(outside)
+    r = h.sh("own_private")
+    check("own_private: a file with another link keeps its mode (and its other name with it)",
+          outside.stat().st_mode & 0o777 == 0o644, r.stdout + r.stderr)
+    check("own_private: omarock's own files and folders become yours alone",
+          (cache / "mine").stat().st_mode & 0o777 == 0o600 and (cache / "sub").stat().st_mode & 0o777 == 0o700
+          and "yours alone now" in r.stdout, r.stdout + r.stderr)
+    r = h.sh("own_private")
+    check("own_private: run again, nothing to do (no command)", r.stdout.strip() == "" and r.stderr.strip() == "",
+          r.stdout + r.stderr)
+
+
+def commands(h):
+    """What systemctl was asked to do, beyond being asked what's there."""
+    return [l for l in h.log("systemctl.log").splitlines() if not re.match(r"(--user )?(show|is-active|is-enabled)", l)]
+
+
+def mpd_home(h, conf_text=None):
+    """A home where mpd is set up as ./install leaves it."""
+    home = h.home
+    sock = h.run_dir / "mpd/socket"
+    sock.parent.mkdir()
+    s = socket.socket(socket.AF_UNIX)
+    s.bind(str(sock))
+    s.close()
+    conf_dir = home / ".config/mpd"
+    conf_dir.mkdir(parents=True, mode=0o700)
+    conf = conf_dir / "mpd.conf"
+    conf.write_text(conf_text or (
+        'music_directory     "~/Music"\nplaylist_directory  "~/.local/share/mpd/playlists"\n'
+        'db_file             "~/.local/share/mpd/database"\nstate_file          "~/.local/state/mpd/state"\n'
+        'sticker_file        "~/.local/share/mpd/sticker.sql"\nrestore_paused      "yes"\n\n'
+        f'# omarock: a unix socket (Omarchy\'s bar can\'t use TCP)\nbind_to_address     "{sock}"\n'))
+    conf.chmod(0o600)
+    for d in (".local/share/mpd/playlists", ".local/state/mpd"):
+        (home / d).mkdir(parents=True, mode=0o700)
+    (home / ".local/share/mpd").chmod(0o700)
+    (home / ".local/share").chmod(0o700)
+    units = home / ".config/systemd/user"
+    (units / "mpd.service.d").mkdir(parents=True)
+    (units / "mpd.service.d/runtime-dir.conf").write_text("# omarock: x\n[Service]\nRuntimeDirectory=mpd\n")
+    mpris = units / "mpd-mpris.service.d"
+    mpris.mkdir()
+    (mpris / "follow-mpd.conf").write_text("# omarock: follow mpd\n[Service]\nRestart=always\nRestartSec=3\n"
+                                           "RestartSteps=5\nRestartMaxDelaySec=5min\n")
+    (mpris / "mpd-socket.conf").write_text(
+        f'# omarock: mpd-mpris finds mpd on its socket\n[Service]\nExecStart=\n'
+        f'ExecStart=mpd-mpris -no-instance -network unix -host "{sock}"\n')
+    envd = home / ".config/environment.d"
+    envd.mkdir()
+    (envd / "omarock-mpd.conf").write_text(f"# omarock: x\nMPD_HOST={sock}\n")
+    for u in ("mpd", "mpd-mpris"):
+        h.sys(u + ".active")
+        h.sys(u + ".enabled")
+    h.sys("mpd.UMask", "0077")
+    h.sys("mpd.Restart", "on-failure")
+    h.sys("mpd.UnsetEnvironment", "http_proxy HTTP_PROXY https_proxy HTTPS_PROXY all_proxy ALL_PROXY")
+    h.sys("mpd.MainPID", "0")
+    h.sys("mpd-mpris.FragmentPath", "/usr/lib/systemd/user/mpd-mpris.service")
+    h.sys("mpd-mpris.DropInPaths", f"{mpris}/follow-mpd.conf {mpris}/mpd-socket.conf")
+    h.sys("mpd-mpris.ExecStart", f"{{ path=/usr/bin/mpd-mpris ; argv[]=mpd-mpris -no-instance -network unix "
+                                 f"-host {sock} ; ignore_errors=no ; start_time=[n/a] }}")
+    return conf, units, sock
+
+
+def mpd_done(tmp):
+    """step_mpd, run again on a machine it set up: it asks nothing, and runs nothing."""
+    h = Home(tmp, "mpd-done")
+    conf, units, sock = mpd_home(h)
+    r = h.sh("step_mpd", answers="Keep that as your music folder?=y\n")
+    ran = commands(h)
+    check("step_mpd: set up already, nothing changes and no command runs",
+          r.returncode == 0 and ran == [] and "$" not in r.stderr, r.stdout + r.stderr + str(ran))
+
+
+def mpd_folder(tmp):
+    """A music folder mpd.conf couldn't take isn't said to have changed."""
+    h = Home(tmp, "mpd-folder")
+    conf, units, sock = mpd_home(h)
+    conf.parent.chmod(0o500)
+    try:
+        r = h.sh("step_mpd", answers="Keep that as your music folder?=n\nWhere's your music?=/elsewhere\n"
+                                     "Restart mpd=y\n")
+    finally:
+        conf.parent.chmod(0o700)
+    check("step_mpd: a music folder mpd.conf couldn't take isn't said to be mpd's, and mpd isn't rescanned",
+          "music folder is now" not in r.stdout and "wasn't changed: mpd still reads" in r.stdout
+          and "update" not in h.log("mpc.log") and '"~/Music"' in conf.read_text(), r.stdout + r.stderr)
+
+
 def main():
-    defs = functions()
-    found = set(re.findall(r"^([a-z_]+)\(\)", defs, re.M))
-    check("the helpers are all in install", found == set(NAMES), sorted(set(NAMES) - found))
+    text = INSTALL.read_text()
+    found = set(re.findall(r"^([a-z_]+)\(\)", text, re.M))
+    check("the helpers are all in install", set(NAMES) <= found, sorted(set(NAMES) - found))
     with tempfile.TemporaryDirectory() as tmp:
-        home = Path(tmp) / "home"
-        home.mkdir()
-        dots = home / "dotfiles"
-        dots.mkdir()
-        env = dict(os.environ, HOME=str(home))
-
-        def sh(script, stdin=""):
-            prelude = ("set -uo pipefail\nprinted() { :; }\ngreen= red= yellow= reset=\n"
-                       f"key_begin='-- omarock: begin' key_end='-- omarock: end' bindings={home}/bindings.lua\n")
-            return subprocess.run(["bash", "-c", prelude + defs + "\n" + script], input=stdin, env=env,
-                                  capture_output=True, text=True, timeout=30)
-
-        # mpd.conf as a dotfiles link: replaced through it.
-        conf_real = dots / "mpd.conf"
-        conf_real.write_text('music_directory "~/Music"\nbind_to_address "localhost"\n')
-        conf_real.chmod(0o640)
-        conf = home / "mpd.conf"
-        conf.symlink_to(conf_real)
-        Path(str(conf) + ".new").write_text('music_directory "~/Music"\n')
-        r = sh(f'swap_in "{conf}"')
-        check("swap_in: a symlinked mpd.conf stays a link, the file it leads to replaced, its mode kept",
-              r.returncode == 0 and conf.is_symlink() and conf_real.read_text() == 'music_directory "~/Music"\n'
-              and conf_real.stat().st_mode & 0o777 == 0o640 and not Path(str(conf) + ".new").exists(), r.stderr)
-        plain = home / "plain.conf"
-        plain.write_text("old\n")
-        plain.chmod(0o600)
-        Path(str(plain) + ".new").write_text("new\n")
-        r = sh(f'swap_in "{plain}"')
-        check("swap_in: a plain file is replaced, its mode kept",
-              plain.read_text() == "new\n" and plain.stat().st_mode & 0o777 == 0o600, r.stderr)
-
-        # Keys: never through a link, never empty.
-        cfg = home / ".config/omarock"
-        cfg.mkdir(parents=True)
-        cfg.chmod(0o700)
-        target = dots / "token-elsewhere"
-        target.write_text("theirs\n")
-        (cfg / "bridge-token").symlink_to(target)
-        r = sh(f'printf secret | write_private "{cfg}/bridge-token"')
-        check("write_private: a key isn't written through a symlink",
-              r.returncode != 0 and target.read_text() == "theirs\n" and "symlink" in r.stdout, r.stdout + r.stderr)
-        (cfg / "bridge-token").unlink()
-        r = sh(f'printf secret | write_private "{cfg}/bridge-token"')
-        check("write_private: a key is written 600",
-              r.returncode == 0 and (cfg / "bridge-token").read_text() == "secret"
-              and (cfg / "bridge-token").stat().st_mode & 0o777 == 0o600, r.stderr)
-        r = sh(f'printf "" | write_private "{cfg}/bridge-token"')
-        check("write_private: nothing on stdin leaves the key as it was",
-              r.returncode != 0 and (cfg / "bridge-token").read_text() == "secret", r.stderr)
-        check("and leaves no temporary file behind", sorted(p.name for p in cfg.iterdir()) == ["bridge-token"],
-              sorted(p.name for p in cfg.iterdir()))
-
-        # settings.json: through a link; not over one that doesn't parse.
-        settings_real = dots / "settings.json"
-        settings_real.write_text('{"radio": true}\n')
-        settings = cfg / "settings.json"
-        settings.symlink_to(settings_real)
-        r = sh(f'printf "%s\\n" \'{{"radio": false}}\' | write_settings "{settings}"')
-        check("write_settings: a symlinked settings.json stays a link, the file it leads to written",
-              r.returncode == 0 and settings.is_symlink() and settings_real.read_text() == '{"radio": false}\n', r.stderr)
-        settings.unlink()
-        settings.symlink_to(home / "gone/settings.json")
-        r = sh(f'printf "{{}}\\n" | write_settings "{settings}"')
-        check("write_settings: a link into a folder that isn't there is left alone",
-              r.returncode != 0 and not (home / "gone").exists(), r.stdout + r.stderr)
-        settings.unlink()
-        settings.write_text('{"radio": true,}\n')
-        r = sh(f'settings_unreadable "{settings}"')
-        check("settings_unreadable: a hand edit that doesn't parse is caught, and said",
-              r.returncode == 0 and "isn't valid JSON" in r.stdout, r.stdout)
-        settings.write_text('{"radio": true}\n')
-        check("and a good one isn't", sh(f'settings_unreadable "{settings}"').returncode != 0)
-        settings.write_text("")
-        check("nor an empty one", sh(f'settings_unreadable "{settings}"').returncode != 0)
-
-        # Drop-ins: yours stays, omarock's goes beside it.
-        d = home / ".config/systemd/user/mpd.service.d"
-        d.mkdir(parents=True)
-        r = sh(f'dropin_at "{d}" private.conf')
-        check("dropin_at: no file there: omarock's own name", r.stdout.strip() == f"{d}/private.conf", r.stdout)
-        (d / "private.conf").write_text("[Service]\nPrivateTmp=yes\n")
-        r = sh(f'dropin_at "{d}" private.conf')
-        check("dropin_at: a drop-in of yours with that name: omarock's goes beside it",
-              r.stdout.strip() == f"{d}/omarock-private.conf", r.stdout)
-        r = sh(f'printf "# omarock: x\\n" | put_dropin "{d}/private.conf"')
-        check("put_dropin: never writes over yours",
-              r.returncode != 0 and (d / "private.conf").read_text() == "[Service]\nPrivateTmp=yes\n", r.stdout)
-        r = sh(f'printf "# omarock: one\\n" | put_dropin "{d}/omarock-private.conf" && '
-               f'printf "# omarock: two\\n" | put_dropin "{d}/omarock-private.conf"')
-        check("put_dropin: writes and replaces omarock's own",
-              r.returncode == 0 and (d / "omarock-private.conf").read_text() == "# omarock: two\n", r.stderr)
-        (d / "restart.conf").symlink_to(dots / "restart.conf")
-        r = sh(f'printf "# omarock: x\\n" | put_dropin "{d}/restart.conf"')
-        check("put_dropin: nor through a link", r.returncode != 0 and not (dots / "restart.conf").exists(), r.stdout)
-
-        # mpd.conf's music folder through a link.
-        r = sh(f'set_conf_value "{conf}" music_directory "/music"')
-        check("set_conf_value: through the link, which stays, its mode kept",
-              r.returncode == 0 and conf.is_symlink() and '"/music"' in conf_real.read_text()
-              and conf_real.stat().st_mode & 0o777 == 0o640, r.stderr)
-
-        # The key: omarock's lines out, yours between them kept.
-        bind_real = dots / "bindings.lua"
-        bind_real.write_text('o.bind("SUPER + A", "a", "a")\n\n-- omarock: begin\n'
-                             'o.bind("SUPER + CTRL + M", "omarock", "omarchy-shell shell toggle marcewing.omarock")\n'
-                             'o.bind("SUPER + B", "mine", "mine")\n-- omarock: end\n')
-        (home / "bindings.lua").symlink_to(bind_real)
-        r = sh("key_out")
-        check("key_out: omarock's lines go, a line of yours between its markers stays, through the link",
-              r.returncode == 0 and (home / "bindings.lua").is_symlink()
-              and bind_real.read_text() == 'o.bind("SUPER + A", "a", "a")\n\no.bind("SUPER + B", "mine", "mine")\n',
-              repr(bind_real.read_text()) + r.stderr)
-        bind_real.write_text('o.bind("SUPER + A", "a", "a")\n\n-- omarock: begin\n'
-                             'o.bind("SUPER + CTRL + M", "omarock", "omarchy-shell shell toggle marcewing.omarock")\n'
-                             '-- omarock: end\n')
-        r = sh("key_out")
-        check("key_out: with only omarock's lines, they go with the blank line above them",
-              bind_real.read_text() == 'o.bind("SUPER + A", "a", "a")\n', repr(bind_real.read_text()))
-
-        # mpd's files: those alone, not the folder they share.
-        share = home / ".local/share"
-        (share / "other-app").mkdir(parents=True)
-        (share / "other-app/data").write_text("x")
-        (share / "mpd.db").write_text("db")
-        playlists = home / ".config/mpd/playlists"
-        playlists.mkdir(parents=True)
-        mconf = home / ".config/mpd/mpd.conf"
-        mconf.write_text(f'music_directory "~/Music"\nplaylist_directory "~/.config/mpd/playlists"\n'
-                         f'db_file "~/.local/share/mpd.db"\nstate_file "~/.local/state/mpd/state"\n')
-        r = sh(f'mpd_dirs "{mconf}"')
-        got = r.stdout.split()
-        check("mpd_dirs: the database file alone, not the folder other programs share",
-              f"{share}/mpd.db" in got and str(share) not in got and f"{home}/.config/mpd" in got, got)
-        linked = home / "linked"
-        linked.symlink_to(share / "other-app")
-        (share / "other-app/data").chmod(0o644)
-        r = sh(f'open_to_others "{linked}" "{share}/mpd.db"')
-        check("open_to_others: a symlinked folder isn't followed; a file is looked at itself",
-              r.stdout.split() == [f"{share}/mpd.db"], r.stdout)
+        shim = compile_shim(tmp)
+        files(tmp)
+        access(tmp)
+        exchanged(tmp, shim)
+        no_new(tmp)
+        private_walk(tmp)
+        mpd_done(tmp)
+        mpd_folder(tmp)
     print(f"{len(failures)} failure(s)")
     sys.exit(1 if failures else 0)
 
