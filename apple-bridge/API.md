@@ -64,7 +64,7 @@ name, works the same.
 - The stream is separate: port 8000, on every address as the API is. From 0.15.0 the
   bridge itself serves it there, relaying it from its Icecast, which listens on
   127.0.0.1:8000 only: a request for the stream's mount is passed on, over a connection
-  checked to reach this account's Icecast (below), and anything else gets 404, under
+  checked to reach the bridge's own Icecast (below), and anything else gets 404, under
   the API's kind of limits (16 connections, 4 still sending a request from one
   address). Icecast has nothing of the kind: before 0.15.0 eight connections that never
   finished their headers took all its places, and then neither omarock nor the bridge's
@@ -80,7 +80,16 @@ name, works the same.
   it on loopback alone. An icecast.xml that can't be read, isn't UTF-8 (or declares
   another encoding), doesn't parse or has a DOCTYPE, or a running Icecast whose sockets
   can't all be listed, is `"icecast": "unchecked"`: not run, or stopped, and bridge.log
-  says why. A file without the marker is never written over, whatever its encoding. From 0.9.0 its address has a secret in it,
+  says why. A file without the marker is never written over, whatever its encoding.
+  From 0.16.0 the bridge acts only on what it checked: icecast.xml is checked and
+  written through one descriptor, never through a link, so a file swapped in meanwhile
+  is left alone; Icecast runs with the bytes that passed (on its stdin, from a copy no
+  name leads to: `icecast -c /dev/stdin`), so a later change to icecast.xml isn't what
+  it runs with, nor what a reload reads; and the bridge uses and stops only the Icecast
+  it started, known by the pid and start time it recorded (`icecast.launch` in the
+  support folder). An Icecast of the same Mac account that the bridge didn't start
+  (brew services, say) is sent nothing and left running: `"icecast": "taken"`. One an
+  earlier bridge started (say, before a crash) is restarted. From 0.9.0 its address has a secret in it,
   `http://100.64.0.10:8000/omarock-SECRET.ogg`, where SECRET is the first 32 hex
   digits of HMAC-SHA256(token, "stream"), and `/v1/health` gives it only to a
   request with the right token. So only someone with the token can find it, and a
@@ -89,8 +98,8 @@ name, works the same.
   From 0.12.0 the bridge sends Icecast's passwords, the mount and the audio only over
   a connection it has checked reached an Icecast of the Mac account it runs as (a
   process of that user, running config.json's `icecast`, holding the other end of
-  that connection). Anything else answering on 127.0.0.1:8000 gets nothing, and
-  `/v1/health` says `"icecast": "taken"`. Before 0.9.0 it was `/omarock.ogg`, given to anyone. Ogg FLAC, 16-bit stereo at the
+  that connection); from 0.16.0, the Icecast it started itself. Anything else
+  answering on 127.0.0.1:8000 gets nothing, and `/v1/health` says `"icecast": "taken"`. Before 0.9.0 it was `/omarock.ogg`, given to anyone. Ogg FLAC, 16-bit stereo at the
   Mac's mixing rate (48 kHz). From 0.7.0 (`/v1/health` has `"minBitrate": true`)
   it's encoded with libFLAC's `limit_min_bitrate`: digital silence still costs about
   6 KB/s, not a few hundred bytes, so an mpd with a stock libFLAC that joins in a
@@ -166,7 +175,7 @@ All paths start with `/v1`.
 
 | Method and path | What it does |
 | --- | --- |
-| `GET /health` | `{ "ok": true, "version": "0.3.0", "authorized": true, "canPlayCatalog": true, "stream": "http://…/omarock.ogg", "storefront": "us" }`, plus diagnostics (`musicAuthorization`, `capturing`, `encoding`), `"minBitrate": true` from 0.7.0, and from 0.8.0 `"streamDelay"`: seconds from a status's `position` to that audio reaching Icecast. In 0.8.0 it's the encoder's hold alone (0.041); from 0.8.1 it also takes off the Mac's output latency, since MusicKit's position is what the output device plays and the tap gets the audio before it, so it's near 0 and can be slightly negative (-0.006 on the built-in speakers; see the stream, above). No auth needed, and without the token it reveals nothing private: from 0.9.0 `stream` is there only when the request carries the right token (built from the request's `Host`, see Transport; config.json's `streamURL` replaces it, for token holders too). Also from 0.9.0, the diagnostic `"bonjour"`: `advertised`, `waiting` (no answer from mDNSResponder yet), `denied` (macOS's Local Network privacy: System Settings → Privacy & Security → Local Network), `failed` (retrying) or `off` (a `listenHost`). From 0.10.0, `"pairing": true` (see **Pairing**). From 0.12.0, the diagnostic `"icecast"`: `running` (an Icecast of the Mac account the bridge runs as took the bridge's last connection to port 8000), `starting`, `taken` (something else answers on 127.0.0.1:8000: another account's server, say, or a leftover; the bridge sends it nothing, doesn't start a second Icecast beside it, and checks again every 5 s) or `failed` (Icecast can't be started: config.json's `icecast`); from 0.15.1, `exposed` (the user's own icecast.xml has Icecast listen beyond loopback, so it isn't run; bridge.log says what to change; the stream above); from 0.15.2, `unchecked` (the bridge couldn't tell where Icecast would listen, so it isn't run either: icecast.xml can't be read or isn't UTF-8, say). From 0.13.0, `"listeners"`: how many are listening to the stream now, for a request from the Mac itself or with the token, and only while the bridge knows (its Icecast is `running` and answered); the install scripts read it instead of asking Icecast. From 0.14.0, `"controlSocket": true` (Transport). |
+| `GET /health` | `{ "ok": true, "version": "0.3.0", "authorized": true, "canPlayCatalog": true, "stream": "http://…/omarock.ogg", "storefront": "us" }`, plus diagnostics (`musicAuthorization`, `capturing`, `encoding`), `"minBitrate": true` from 0.7.0, and from 0.8.0 `"streamDelay"`: seconds from a status's `position` to that audio reaching Icecast. In 0.8.0 it's the encoder's hold alone (0.041); from 0.8.1 it also takes off the Mac's output latency, since MusicKit's position is what the output device plays and the tap gets the audio before it, so it's near 0 and can be slightly negative (-0.006 on the built-in speakers; see the stream, above). No auth needed, and without the token it reveals nothing private: from 0.9.0 `stream` is there only when the request carries the right token (built from the request's `Host`, see Transport; config.json's `streamURL` replaces it, for token holders too). Also from 0.9.0, the diagnostic `"bonjour"`: `advertised`, `waiting` (no answer from mDNSResponder yet), `denied` (macOS's Local Network privacy: System Settings → Privacy & Security → Local Network), `failed` (retrying) or `off` (a `listenHost`). From 0.10.0, `"pairing": true` (see **Pairing**). From 0.12.0, the diagnostic `"icecast"`: `running` (an Icecast of the Mac account the bridge runs as took the bridge's last connection to port 8000), `starting`, `taken` (something else answers on 127.0.0.1:8000: another account's server, say, or, from 0.16.0, an Icecast of the same account the bridge didn't start; the bridge sends it nothing, doesn't stop it or start a second Icecast beside it, and checks again every 5 s) or `failed` (Icecast can't be started: config.json's `icecast`); from 0.15.1, `exposed` (the user's own icecast.xml has Icecast listen beyond loopback, so it isn't run; bridge.log says what to change; the stream above); from 0.15.2, `unchecked` (the bridge couldn't tell where Icecast would listen, so it isn't run either: icecast.xml can't be read or isn't UTF-8, say). From 0.13.0, `"listeners"`: how many are listening to the stream now, for a request from the Mac itself or with the token, and only while the bridge knows (its Icecast is `running` and answered); the install scripts read it instead of asking Icecast. From 0.14.0, `"controlSocket": true` (Transport). |
 | `POST /authorize` | Asks for MusicKit access (`MusicAuthorization.request()`), which puts a dialog on the Mac's screen; returns health. For someone at the Mac (the bridge also asks at its first launch). With the token, or over the control socket, where `apple-bridge/install` asks it. |
 | `GET /status?since=SEQ` | Now playing. Returns at once if the state's `seq` differs from `SEQ` (or there is no `since`); otherwise waits up to 25 s for a change, then returns the same state (long poll). |
 | `POST /play` | `{ "items": [ {kind, id, source}, … ], "start": 0, "mode": "play" }`. `mode` is `play` (replace the queue and start at song `start`), `next` (insert after the current song) or `add` (append). Items are expanded to songs, in order (see **Items** below). `start` is the index into the tracks as the detail route lists them (`/albums|/playlists/{source}/{id}`), counted before unplayable songs are skipped; if that song is unplayable, play starts at the next playable one. A single song that can't be played answers 409 with the reason. Returns the new status. |

@@ -261,8 +261,8 @@ final class API {
             "bonjour": bonjour.state,
             "capturing": stream.capturing,
             "encoding": stream.encoderRunning,
-            // running, starting, taken (port 8000 answered by something that isn't this
-            // account's Icecast: sent nothing), exposed (the user's icecast.xml listens
+            // running, starting, taken (port 8000 answered by something that isn't the
+            // Icecast the bridge started: sent nothing), exposed (the user's icecast.xml listens
             // beyond loopback; 0.15.1), unchecked (the bridge couldn't tell where Icecast
             // would listen; 0.15.2), or failed (from 0.12.0; StreamService).
             "icecast": stream.icecastState,
@@ -358,7 +358,7 @@ final class Bridge {
     /// Serves on every address, or on config's listenHost and loopback.
     init(config: Config) throws {
         try Paths.makeSupportPrivate()
-        try FileManager.default.createDirectory(at: Paths.logs, withIntermediateDirectories: true)
+        try Paths.makeFolder(Paths.logs)
         self.config = config
         let token = try Secrets.token()
         try IcecastConfig.prepare(listenHost: config.listenHost, icecast: config.icecast)

@@ -25,7 +25,7 @@ final class ArtworkServer {
 
     init(token: String) {
         key = SymmetricKey(data: Data(token.utf8))
-        try? FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        try? Paths.makeFolder(cache)
     }
 
     /// The template Normalize hands out when Apple gives no https one.
@@ -65,7 +65,8 @@ final class ArtworkServer {
         let w = min(max(Int(query["w"] ?? "") ?? 600, 16), 3000)
         let h = min(max(Int(query["h"] ?? "") ?? w, 16), 3000)
         let file = cache.appendingPathComponent("\(source.rawValue)-\(kind)-\(Self.safe(id))-\(w)x\(h).jpg")
-        if let data = try? Data(contentsOf: file) { return Self.jpeg(data) }
+        // Not through a link: only what the bridge wrote there is served.
+        if let data = try? PrivateFile.contents(file) { return Self.jpeg(data) }
 
         // ITLib first: it's local, quick, and doesn't queue behind MusicKit's library requests.
         if source == .library, let image = LibraryIndex.shared.artwork(kind: kind, id: id), let data = Self.jpeg(image, w, h) {

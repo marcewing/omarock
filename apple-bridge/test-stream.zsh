@@ -1,8 +1,10 @@
 #!/bin/zsh
 # The stream's relay (app/Sources/StreamRelay.swift, 0.15.0) in front of a scratch Icecast:
 # Homebrew's icecast with a throwaway config (127.0.0.1 only, test passwords) on a free
-# port, never 8000, and the relay, built on its own with swiftc, on ::1 of that port. A
-# source made up here stands in for the bridge's encoder. ::1 is the network side.
+# port, never 8000, started as the bridge starts it (Icecast.launch, which the relay
+# checks for from 0.16.0), and the relay, built on its own with swiftc, on ::1 of that
+# port. A source made up here stands in for the bridge's encoder. ::1 is the network side.
+# The support folder is a scratch one, with test passwords.
 #
 #   apple-bridge/test-stream.zsh
 setopt nounset pipefail
@@ -10,34 +12,28 @@ bridge_dir=${0:A:h}
 (( $+commands[icecast] )) || { print "no icecast here (brew install icecast)"; exit 1; }
 scratch=$(mktemp -d)
 pids=()
-trap 'kill $pids 2>/dev/null; rm -rf "$scratch"' EXIT
+# The relay started Icecast, so it outlives it: by the launch record.
+trap 'kill $pids $(cut -d" " -f1 "$scratch/support/icecast.launch" 2>/dev/null) 2>/dev/null; rm -rf "$scratch"' EXIT
+export OMAROCK_BRIDGE_SUPPORT=$scratch/support
+mkdir -m 700 "$OMAROCK_BRIDGE_SUPPORT"
+print test-admin >"$OMAROCK_BRIDGE_SUPPORT/admin.password"
+print test-source >"$OMAROCK_BRIDGE_SUPPORT/source.password"
+chmod 600 "$OMAROCK_BRIDGE_SUPPORT"/*.password
 
-cat >"$scratch/stubs.swift" <<'EOF'
-import Foundation
-struct BridgeError: Error, CustomStringConvertible {
-    let description: String
-    init(_ description: String) { self.description = description }
-}
-enum Log {
-    static func info(_ message: String) { FileHandle.standardError.write(Data("info \(message)\n".utf8)) }
-    static func error(_ message: String) { FileHandle.standardError.write(Data("error \(message)\n".utf8)) }
-}
-enum Secrets {
-    static func adminPassword() throws -> String { "test-admin" }
-    static func sourcePassword() throws -> String { "test-source" }
-}
-EOF
+# relay PORT ICECAST CONFIG: starts Icecast with CONFIG as the bridge does, then the relay.
 cat >"$scratch/main.swift" <<'EOF'
 import Foundation
-let relay = StreamRelay(hosts: ["::1"], port: UInt16(CommandLine.arguments[1])!, mount: "/test.ogg",
-                        icecast: CommandLine.arguments[2])
+let args = CommandLine.arguments
+_ = try! Icecast.launch(executable: args[2], config: try! Data(contentsOf: URL(fileURLWithPath: args[3])), output: .nullDevice) { _ in }
+Thread.sleep(forTimeInterval: 1)
+let relay = StreamRelay(hosts: ["::1"], port: UInt16(args[1])!, mount: "/test.ogg", icecast: args[2])
 relay.start()
 dispatchMain()
 EOF
 print "building the relay…"
 src=$bridge_dir/app/Sources
-swiftc -O -swift-version 5 -o "$scratch/relay" "$scratch/stubs.swift" "$scratch/main.swift" \
-  "$src/StreamRelay.swift" "$src/HTTPServer.swift" "$src/Icecast.swift" || exit 1
+swiftc -O -swift-version 5 -o "$scratch/relay" "$scratch/main.swift" \
+  "$src/StreamRelay.swift" "$src/HTTPServer.swift" "$src/Icecast.swift" "$src/Support.swift" || exit 1
 
 port=$(python3 -I -c 'import socket; s=socket.socket(socket.AF_INET6); s.bind(("::1", 0)); print(s.getsockname()[1])')
 mkdir -p "$scratch/logs" "$scratch/web"
@@ -56,11 +52,9 @@ cat >"$scratch/icecast.xml" <<EOF
     <logging><accesslog>access.log</accesslog><errorlog>error.log</errorlog><loglevel>2</loglevel></logging>
 </icecast>
 EOF
-icecast -c "$scratch/icecast.xml" >/dev/null 2>&1 &
+"$scratch/relay" $port ${commands[icecast]:A} "$scratch/icecast.xml" 2>"$scratch/relay.log" &
 pids+=($!)
-"$scratch/relay" $port ${commands[icecast]:A} 2>"$scratch/relay.log" &
-pids+=($!)
-sleep 1.5
+sleep 2.5
 
 python3 -I - "$port" <<'EOF'
 import socket, sys, threading, time
@@ -154,3 +148,23 @@ s.close()
 check("and takes a new source", reply.startswith(b"HTTP/1.1 100") or reply.startswith(b"HTTP/1.0 200"), repr(reply[:40]))
 sys.exit(failed)
 EOF
+failed=$?
+
+# An Icecast the bridge didn't start, in its place (brew services, say): the relay sends
+# it nothing, not even the request for the mount, and answers 503.
+launched=$(cut -d" " -f1 "$scratch/support/icecast.launch")
+kill $launched
+for i in {1..50}; do kill -0 $launched 2>/dev/null || break; sleep 0.1; done
+icecast -c "$scratch/icecast.xml" >/dev/null 2>&1 &
+pids+=($!)
+sleep 1.5
+code=$(curl -s -m 3 -g -o /dev/null -w '%{http_code}' -A relay-check "http://[::1]:$port/test.ogg")
+grep -q relay-check "$scratch/logs/access.log" 2>/dev/null
+asked=$?
+if [[ $code == 503 ]] && (( asked != 0 )); then
+  print "ok   an Icecast the bridge didn't start on the port: 503, and it was asked nothing"
+else
+  print "FAIL an Icecast the bridge didn't start on the port: $code, asked: $(( asked == 0 ))"
+  failed=1
+fi
+exit $failed

@@ -7,33 +7,36 @@ import Foundation
 ///
 /// It's rewritten at every launch, so it follows the token and listenHost, unless someone
 /// took the marker line out to keep their own edits. Then it must listen on loopback only,
-/// or the bridge doesn't start Icecast with it (`check`).
+/// or the bridge doesn't start Icecast with it (`check`). Either way Icecast runs with the
+/// bytes that were checked, not the file (Icecast.launch, 0.16.0).
 enum IcecastConfig {
     static let marker = "<!-- Written by the omarock bridge at each launch. Delete this line to keep your own edits. -->"
 
-    /// Writes icecast.xml (and the passwords it needs), unless it's the user's own. An
-    /// unchanged file is left alone, so its date says when it last changed (StreamService
-    /// restarts an Icecast older than that). It writes only where there's no file, or over
-    /// a regular file whose bytes have the marker: anything it can't read, in any encoding,
-    /// is left as it is (0.15.2), and `check` keeps Icecast from running with it.
-    static func prepare(listenHost: String?, icecast: String) throws {
+    /// Writes icecast.xml (and the passwords it needs), unless it's the user's own, and
+    /// returns `check`'s verdict on the bytes Icecast is to run with. An unchanged file is
+    /// left alone, so its date says when it last changed (StreamService restarts an Icecast
+    /// older than that). It writes only where there's no file, or over a regular file of
+    /// this account's that's empty or has the marker in its bytes: anything it can't read,
+    /// in any encoding, is left as it is (0.15.2). From 0.16.0 the file is checked and
+    /// written through one descriptor, never through a link, so a file swapped in
+    /// meanwhile is left alone too.
+    @discardableResult
+    static func prepare(listenHost: String?, icecast: String) throws -> Verdict {
         let source = try Secrets.sourcePassword()
         let admin = try Secrets.adminPassword()
         let relay = try Secrets.relayPassword()
         let mount = try Secrets.streamMount()
-        var file = stat()
-        let existing: Data?
-        if lstat(Paths.icecastConfig.path, &file) == 0 {
-            guard file.st_mode & S_IFMT == S_IFREG, let data = try? Data(contentsOf: Paths.icecastConfig),
-                  data.range(of: Data(marker.utf8)) != nil
-            else { return }
+        try Paths.makeFolder(Paths.logs)
+        try Paths.makeFolder(Paths.icecastWeb)
+        // Not one the bridge may write: the user's, read as it is.
+        guard let (fd, created) = try? PrivateFile.open(Paths.icecastConfig) else { return check() }
+        defer { close(fd) }
+        var existing: Data?
+        if !created {
+            // Empty: nothing to keep (a first write that didn't finish, say).
+            guard let data = try? PrivateFile.read(fd), data.isEmpty || data.range(of: Data(marker.utf8)) != nil else { return check() }
             existing = data
-        } else {
-            guard errno == ENOENT else { return }
-            existing = nil
         }
-        try FileManager.default.createDirectory(at: Paths.logs, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: Paths.icecastWeb, withIntermediateDirectories: true)
         // Homebrew's admin pages: {prefix}/bin/icecast → {prefix}/share/icecast.
         let share = URL(fileURLWithPath: icecast).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("share/icecast").path
@@ -90,7 +93,6 @@ enum IcecastConfig {
                 <logdir>\(escape(Paths.logs.path))</logdir>
                 <webroot>\(escape(Paths.icecastWeb.path))</webroot>
                 <adminroot>\(escape(share))/admin</adminroot>
-                <pidfile>\(escape(Paths.icecastPid.path))</pidfile>
             </paths>
 
             <logging>
@@ -107,16 +109,17 @@ enum IcecastConfig {
         </icecast>
 
         """
-        guard Data(xml.utf8) != existing else { return }
-        try Secrets.writePrivate(xml, to: Paths.icecastConfig)
+        let bytes = Data(xml.utf8)
+        if bytes != existing { try PrivateFile.replace(fd, with: bytes) }
+        return check(bytes)
     }
 
     // MARK: The user's own icecast.xml
 
     enum Verdict: Equatable {
         /// Every listener icecast.xml declares is on loopback: the only answer that lets
-        /// Icecast run.
-        case loopbackOnly
+        /// Icecast run, and with these bytes, the ones checked (0.16.0).
+        case loopbackOnly(Data)
         /// One isn't; why, and what to change.
         case exposed(String)
         /// The bridge couldn't tell (0.15.2): the file can't be read, isn't UTF-8, doesn't
@@ -131,11 +134,10 @@ enum IcecastConfig {
     /// bridge doesn't change the file; it says what to change.
     static func check() -> Verdict {
         do {
-            return check(try Data(contentsOf: Paths.icecastConfig))
+            // The user's own may be a link (to their dotfiles, say): what it reads is what's checked and run.
+            return check(try PrivateFile.contents(Paths.icecastConfig, followingLinks: true))
         } catch {
-            let posix = (error as NSError).userInfo[NSUnderlyingErrorKey] as? NSError
-            let reason = posix?.domain == NSPOSIXErrorDomain ? String(cString: strerror(Int32(posix!.code))) : "Cocoa error \((error as NSError).code)"
-            return .unchecked("icecast.xml can't be read (\(reason)): fix that, or delete icecast.xml and the bridge writes its own")
+            return .unchecked("icecast.xml can't be read (\(error)): fix that, or delete icecast.xml and the bridge writes its own")
         }
     }
 
@@ -190,7 +192,7 @@ enum IcecastConfig {
         // Icecast drops the root-level listener when <icecast> has a listen-socket of its own.
         var problems = descendants(root, "listen-socket").compactMap { problem($0, "listen-socket") }
         if children(root, "listen-socket").isEmpty, let listener = problem(root, "root-level listener") { problems.append(listener) }
-        guard let first = problems.first else { return .loopbackOnly }
+        guard let first = problems.first else { return .loopbackOnly(xml) }
         return .exposed("\(first): give it <bind-address>127.0.0.1</bind-address> (the network gets the stream through the bridge), \(fix)")
     }
 

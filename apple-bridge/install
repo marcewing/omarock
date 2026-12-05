@@ -742,7 +742,8 @@ pair_only() {
 # would get it. Only digits: zsh's math runs any $(…) in an array subscript, and over
 # TCP the answer can be from whatever holds the port.
 listeners() { local n=$(health_value listeners); [[ $n == <-> ]] && print -r -- $n; }
-# The bridge's Icecast: it can outlive a bridge, so by its config.
+# The Icecast of a bridge before 0.16.0: it can outlive a bridge, so by its config. From
+# 0.16.0 the app itself stops the one a bridge started (--stop-icecast) and nothing else.
 icecast_pattern() { print -r -- "icecast -c $support/icecast.xml"; }
 gone() { ! kill -0 $1 2>/dev/null; }
 
@@ -782,11 +783,15 @@ uninstall() {
       launchctl print "gui/$UID/$id" >/dev/null 2>&1 && run launchctl bootout "gui/$UID/$id"
       [[ -n $pid ]] && wait_until "Waiting for the bridge to stop…" 10 gone $pid
       # A copy opened by hand, from this app only.
-      if pgrep -qf "^$app/Contents/MacOS/OmarockBridge"; then
-        run pkill -TERM -f "^$app/Contents/MacOS/OmarockBridge"
+      if pgrep -qf -U $UID "^$app/Contents/MacOS/OmarockBridge"; then
+        run pkill -TERM -U $UID -f "^$app/Contents/MacOS/OmarockBridge"
         sleep 2
       fi
-      pgrep -qf "$(icecast_pattern)" && run pkill -TERM -f "$(icecast_pattern)"
+      if is-at-least 0.16.0 "$(installed_version)"; then
+        "$app/Contents/MacOS/OmarockBridge" --stop-icecast || true
+      else
+        pgrep -qf -U $UID "$(icecast_pattern)" && run pkill -TERM -U $UID -f "$(icecast_pattern)"
+      fi
       # tccutil finds the app by its bundle ID, so before it's deleted.
       if $forget && ! run tccutil reset All "$id"; then
         note "tccutil didn't: switch it off in System Settings, Privacy & Security instead"

@@ -186,7 +186,9 @@ final class HTTPServer {
 
     /// A unix socket at `path`, mode 600, in the support folder (700). A socket of this
     /// account's already there (a bridge that stopped) is replaced; anything else is left
-    /// alone. lstat: a link there isn't followed.
+    /// alone. From 0.16.0 what's there is first moved aside, to a name only this call knows,
+    /// and checked there, so what's removed is what was checked; bind never replaces a
+    /// file, and lchmod never follows a link.
     private static func bindSocket(_ path: String) throws -> Int32 {
         var address = sockaddr_un()
         let bytes = Array(path.utf8)
@@ -194,12 +196,14 @@ final class HTTPServer {
         guard bytes.count < room else {
             throw BridgeError("the path is \(bytes.count) bytes, and a socket's can be \(room - 1) at most")
         }
-        var info = stat()
-        if lstat(path, &info) == 0 {
-            guard info.st_mode & S_IFMT == S_IFSOCK, info.st_uid == getuid() else {
+        let aside = "\(path).\(UInt64.random(in: 0...UInt64.max))"
+        if renamex_np(path, aside, UInt32(RENAME_EXCL)) == 0 {
+            var info = stat()
+            guard lstat(aside, &info) == 0, info.st_mode & S_IFMT == S_IFSOCK, info.st_uid == getuid() else {
+                _ = renamex_np(aside, path, UInt32(RENAME_EXCL))
                 throw BridgeError("something that isn't this account's socket is there; leaving it alone")
             }
-            guard unlink(path) == 0 else { throw BridgeError("cannot remove the old socket: \(String(cString: strerror(errno)))") }
+            guard unlink(aside) == 0 else { throw BridgeError("cannot remove the old socket: \(String(cString: strerror(errno)))") }
         } else if errno != ENOENT {
             throw BridgeError(String(cString: strerror(errno)))
         }
@@ -214,7 +218,7 @@ final class HTTPServer {
         let bound = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
-        guard bound == 0, chmod(path, 0o600) == 0, listen(fd, 16) == 0 else {
+        guard bound == 0, lchmod(path, 0o600) == 0, listen(fd, 16) == 0 else {
             let message = String(cString: strerror(errno))
             close(fd)
             throw BridgeError(message)

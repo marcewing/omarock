@@ -18,7 +18,8 @@ enum Paths {
     static let icecastConfig = support.appendingPathComponent("icecast.xml")
     /// Icecast's web root: empty, so it serves no pages.
     static let icecastWeb = support.appendingPathComponent("icecast-web")
-    static let icecastPid = support.appendingPathComponent("icecast.pid")
+    /// The Icecast this bridge started: its pid and start time (Icecast.launched).
+    static let icecastLaunch = support.appendingPathComponent("icecast.launch")
     static let sourcePassword = support.appendingPathComponent("source.password")
     static let adminPassword = support.appendingPathComponent("admin.password")
     static let relayPassword = support.appendingPathComponent("relay.password")
@@ -28,13 +29,154 @@ enum Paths {
     static let controlSocket = support.appendingPathComponent("api.sock")
 
     /// Makes the support folder, or makes it private (700) if it's there: it holds the
-    /// secrets and the control socket.
+    /// secrets and the control socket. Only a folder of this account's, not a link to one
+    /// (0.16.0): it's made private through the folder it checked.
     static func makeSupportPrivate() throws {
-        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true,
-                                                attributes: [.posixPermissions: 0o700])
-        guard chmod(support.path, 0o700) == 0 else {
+        try FileManager.default.createDirectory(at: support.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let fd = try openFolder(support)
+        defer { close(fd) }
+        guard fchmod(fd, 0o700) == 0 else {
             throw BridgeError("cannot make \(support.path) private: \(String(cString: strerror(errno)))")
         }
+    }
+
+    /// Makes a folder in the support folder, unless there's one: only a folder of this
+    /// account's, not a link to one, is used (0.16.0).
+    static func makeFolder(_ url: URL) throws {
+        close(try openFolder(url))
+    }
+
+    private static func openFolder(_ url: URL) throws -> Int32 {
+        if mkdir(url.path, 0o700) != 0, errno != EEXIST {
+            throw BridgeError("cannot make \(url.path): \(String(cString: strerror(errno)))")
+        }
+        let fd = open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        var info = stat()
+        guard fd >= 0, fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, info.st_uid == getuid() else {
+            if fd >= 0 { close(fd) }
+            throw BridgeError("\(url.path) isn't a folder of this account's (a link, say); leaving it alone")
+        }
+        return fd
+    }
+}
+
+/// The bridge's files (0.16.0): each is checked and then read or written through the one
+/// descriptor that was checked, never through a link, and only if it's a regular file of
+/// this account's with no other name. A file swapped in after the check is left alone.
+enum PrivateFile {
+    /// `url` opened read-write, or created (600) if nothing is there.
+    static func open(_ url: URL) throws -> (fd: Int32, created: Bool) {
+        var created = false
+        var fd = Darwin.open(url.path, O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        if fd < 0, errno == ENOENT {
+            fd = Darwin.open(url.path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
+            created = fd >= 0
+        }
+        guard fd >= 0 else { throw BridgeError(reason(errno)) }
+        try checked(fd, url, own: true)
+        return (fd, created)
+    }
+
+    /// What `url` holds: a regular file's bytes, read through one descriptor. `link`: a
+    /// link is followed, and the file needn't be this account's (the user's icecast.xml).
+    static func contents(_ url: URL, followingLinks link: Bool = false) throws -> Data {
+        let fd = Darwin.open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | (link ? 0 : O_NOFOLLOW))
+        guard fd >= 0 else { throw BridgeError(reason(errno)) }
+        defer { close(fd) }
+        try checked(fd, url, own: !link)
+        return try read(fd)
+    }
+
+    /// Everything in `fd`, from the start.
+    static func read(_ fd: Int32) throws -> Data {
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 65536)
+        while true {
+            let n = pread(fd, &buffer, buffer.count, off_t(data.count))
+            if n < 0, errno == EINTR { continue }
+            guard n >= 0 else { throw BridgeError(reason(errno)) }
+            guard n > 0 else { return data }
+            data.append(contentsOf: buffer[0..<n])
+            guard data.count <= 1 << 20 else { throw BridgeError("it's over 1 MB") }
+        }
+    }
+
+    /// Replaces what `fd` holds with `data`, in the file that was checked.
+    static func replace(_ fd: Int32, with data: Data) throws {
+        guard ftruncate(fd, 0) == 0, write(fd, data, at: 0), fchmod(fd, 0o600) == 0, fsync(fd) == 0 else {
+            throw BridgeError(reason(errno))
+        }
+    }
+
+    /// Writes `data` to `url` as a new file that replaces whatever name is there (a link
+    /// itself, never what it points to), so a reader sees the old file or the new.
+    static func replaceAtomically(_ url: URL, with data: Data) throws {
+        var template = Array("\(url.path).XXXXXX".utf8CString)
+        let fd = mkstemp(&template)
+        guard fd >= 0 else { throw BridgeError("cannot write \(url.path): \(reason(errno))") }
+        let temp = String(cString: template)
+        let written = write(fd, data, at: 0) && fsync(fd) == 0
+        close(fd)
+        guard written, rename(temp, url.path) == 0 else {
+            let why = reason(errno)
+            unlink(temp)
+            throw BridgeError("cannot write \(url.path): \(why)")
+        }
+    }
+
+    /// A copy of `data` that no name leads to: a file in `folder` (600), unlinked at once,
+    /// at its start, for a child's stdin.
+    static func unlinkedCopy(_ data: Data, in folder: URL) throws -> Int32 {
+        var template = Array(folder.appendingPathComponent(".copy.XXXXXX").path.utf8CString)
+        let fd = mkstemp(&template)
+        guard fd >= 0 else { throw BridgeError("cannot make a copy in \(folder.path): \(reason(errno))") }
+        unlink(String(cString: template))
+        guard write(fd, data, at: 0), fsync(fd) == 0, lseek(fd, 0, SEEK_SET) == 0 else {
+            let why = reason(errno)
+            close(fd)
+            throw BridgeError("cannot make a copy in \(folder.path): \(why)")
+        }
+        _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+        return fd
+    }
+
+    /// Appends to `url`, created (600) if nothing is there: for logs.
+    static func appending(_ url: URL) throws -> FileHandle {
+        let fd = Darwin.open(url.path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw BridgeError(reason(errno)) }
+        try checked(fd, url, own: true)
+        return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    }
+
+    /// Throws (closing `fd`) unless it's a regular file, of this account's and with one
+    /// name if `own`; then makes it blocking again.
+    private static func checked(_ fd: Int32, _ url: URL, own: Bool) throws {
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              !own || (info.st_uid == getuid() && info.st_nlink == 1)
+        else {
+            close(fd)
+            throw BridgeError(own ? "\(url.lastPathComponent) isn't a file of this account's alone; leaving it alone"
+                                  : "\(url.lastPathComponent) isn't a regular file")
+        }
+        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK)
+    }
+
+    private static func write(_ fd: Int32, _ data: Data, at offset: Int) -> Bool {
+        data.withUnsafeBytes { raw in
+            var at = 0
+            while at < raw.count {
+                let n = pwrite(fd, raw.baseAddress! + at, raw.count - at, off_t(offset + at))
+                if n < 0, errno == EINTR { continue }
+                guard n > 0 else { return false }
+                at += n
+            }
+            return true
+        }
+    }
+
+    private static func reason(_ code: Int32) -> String {
+        code == ELOOP ? "it's a link" : String(cString: strerror(code))
     }
 }
 
@@ -116,29 +258,26 @@ enum Secrets {
         return "/omarock-" + mac.map { String(format: "%02x", $0) }.joined().prefix(32) + ".ogg"
     }
 
+    /// The secret in `url`, or a new one if it's missing or empty, written to the file that
+    /// was found empty (0.16.0). One that can't be read is an error: it isn't replaced.
     private static func secret(_ url: URL, bytes count: Int) throws -> String {
-        if let existing = try? String(contentsOf: url, encoding: .utf8)
-            .trimmingCharacters(in: .whitespacesAndNewlines), !existing.isEmpty {
-            return existing
+        let fd: Int32
+        do {
+            fd = try PrivateFile.open(url).fd
+        } catch {
+            throw BridgeError("cannot read \(url.path): \(error)")
         }
+        defer { close(fd) }
+        let existing = String(decoding: try PrivateFile.read(fd), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !existing.isEmpty { return existing }
         var bytes = [UInt8](repeating: 0, count: count)
         guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
             throw BridgeError("could not generate \(url.lastPathComponent)")
         }
         let secret = bytes.map { String(format: "%02x", $0) }.joined()
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try writePrivate(secret + "\n", to: url)
+        try PrivateFile.replace(fd, with: Data((secret + "\n").utf8))
         Log.info("created \(url.path)")
         return secret
-    }
-
-    static func writePrivate(_ text: String, to url: URL) throws {
-        let fd = open(url.path, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
-        guard fd >= 0 else { throw BridgeError("cannot create \(url.path): \(String(cString: strerror(errno)))") }
-        defer { close(fd) }
-        let data = Data(text.utf8)
-        let written = data.withUnsafeBytes { write(fd, $0.baseAddress, data.count) }
-        guard written == data.count else { throw BridgeError("cannot write \(url.path)") }
     }
 }
 
@@ -151,14 +290,8 @@ struct BridgeError: Error, CustomStringConvertible {
 enum Log {
     private static let queue = DispatchQueue(label: "omarock-bridge.log")
     private static let handle: FileHandle? = {
-        try? FileManager.default.createDirectory(at: Paths.logs, withIntermediateDirectories: true)
-        let url = Paths.logs.appendingPathComponent("bridge.log")
-        if !FileManager.default.fileExists(atPath: url.path) {
-            FileManager.default.createFile(atPath: url.path, contents: nil)
-        }
-        let handle = try? FileHandle(forWritingTo: url)
-        handle?.seekToEndOfFile()
-        return handle
+        try? Paths.makeFolder(Paths.logs)
+        return try? PrivateFile.appending(Paths.logs.appendingPathComponent("bridge.log"))
     }()
     private static let formatter: DateFormatter = {
         let f = DateFormatter()

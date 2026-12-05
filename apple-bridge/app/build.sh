@@ -99,7 +99,7 @@ stop_bridge() {
     return 0
   fi
   # A copy opened by hand, from the installed app only (never another bridge).
-  pkill -TERM -f "^$app/Contents/MacOS/OmarockBridge" && sleep 2 || true
+  pkill -TERM -U $UID -f "^$app/Contents/MacOS/OmarockBridge" && sleep 2 || true
   return 1
 }
 
@@ -223,8 +223,9 @@ if [[ $mode == --run || $mode == --run-now ]]; then
     # Opened through LaunchServices: it registers its launch agent and hands over to it.
     open "$app"
   fi
-  # The commit it was built from, so ../install rebuilds only when the bridge changes.
-  mkdir -p "$support" && git rev-parse HEAD >"$support/INSTALLED"
+  # The commit it was built from, so ../install rebuilds only when the bridge changes: a
+  # new file moved into place, so whatever is at INSTALLED (a link, say) is replaced, not written through.
+  installed_tmp=$(mktemp "$support/INSTALLED.XXXXXX") && git rev-parse HEAD >"$installed_tmp" && mv -fh "$installed_tmp" "$support/INSTALLED"
   [[ -n ${OMAROCK_FROM_INSTALL:-} ]] || print "  ${green}✓${reset} installed ${app/#$HOME/~} and started it"
 else
   print "  Install it with --run."

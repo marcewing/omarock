@@ -278,9 +278,10 @@ you can open the folder (700): the bridge and the installer keep it that way.
 | --- | --- |
 | `token` | The API token omarock sends (made on first run). |
 | `source.password`, `admin.password`, `relay.password` | Icecast's passwords (made on first run). |
-| `icecast.xml` | Icecast's config, rewritten at each launch. Delete its first comment line to keep your own edits. From bridge 0.15.1 your own must listen on 127.0.0.1 only (each `<listen-socket>` with `<bind-address>127.0.0.1</bind-address>`), and from 0.15.2 be saved as UTF-8, or the bridge doesn't start Icecast. |
+| `icecast.xml` | Icecast's config, rewritten at each launch. Delete its first comment line to keep your own edits. From bridge 0.15.1 your own must listen on 127.0.0.1 only (each `<listen-socket>` with `<bind-address>127.0.0.1</bind-address>`), and from 0.15.2 be saved as UTF-8, or the bridge doesn't start Icecast. From 0.16.0 Icecast runs with the copy the bridge checked, so a change takes effect the next time the bridge starts Icecast: restart the bridge. |
 | `config.json` | Optional settings (below). |
 | `INSTALLED` | The commit the installed app was built from. |
+| `icecast.launch` | The Icecast the bridge started: its pid and start time (from 0.16.0), so the bridge, and the uninstall, stop that one and no other. |
 | `api.sock` | The bridge's control socket (from 0.14.0): the installer pairs and asks for Apple Music access through it, without the token. Only your account can use it. |
 | `log/` | `bridge.log`, `encoder.log` (the stream's encoder), and Icecast's `error.log` and `access.log`. |
 
@@ -405,7 +406,9 @@ For what `./install` says while it sets the bridge up, see
 - **On Linux,** run `tools/omarock-doctor`.
 - **Another Icecast on port 8000** (`"icecast": "taken"` in the bridge's health, and a
   Fix in omarock's settings): the bridge talks only to its own Icecast, so it sends the
-  other one nothing and waits for the port. Stop the other server, or move it. The
+  other one nothing and waits for the port. Stop the other server, or move it. From
+  bridge 0.16.0 that includes an Icecast you run yourself on the same Mac account
+  (`brew services stop icecast`): the bridge uses and stops only the one it started. The
   bridge's own Icecast serves only the stream: its status pages answer 404.
 - **The stream stops after an update, with `"icecast": "exposed"`** in the bridge's health:
   your own `icecast.xml` has Icecast listening beyond the Mac itself. See **Updating**;

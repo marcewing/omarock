@@ -12,6 +12,14 @@ if CommandLine.arguments.dropFirst().first == "--unregister" {
     exit(LoginAgent.unregister() ? 0 : 1)
 }
 
+// `OmarockBridge --stop-icecast`: SIGTERM to the Icecast a bridge started, if it's still
+// running (Icecast.launched: by its pid and start time), and to nothing else; for the
+// uninstalls, from 0.16.0. Exit status 0 if one was sent, 1 if there was none.
+if CommandLine.arguments.dropFirst().first == "--stop-icecast" {
+    guard let config = try? Config.load(), let pid = Icecast.launched(executable: config.icecast) else { exit(1) }
+    exit(Icecast.stop(pid, executable: config.icecast) ? 0 : 1)
+}
+
 // `OmarockBridge --encode RATE [MOUNT]`: the stream's FLAC encoder, PCM in and Ogg FLAC out
 // to Icecast's MOUNT (the stream's, Secrets.streamMount, if none; StreamService runs it),
 // or to stdout for `-`.

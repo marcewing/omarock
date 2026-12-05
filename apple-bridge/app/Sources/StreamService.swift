@@ -7,8 +7,8 @@ import ProcessTap
 /// The pipe outlives the encoder: we keep its read end open too, so when the encoder exits
 /// the writer just blocks (the tap side drops audio) instead of failing with EPIPE, and the
 /// restarted encoder reads from the same pipe. (Not Foundation's Pipe: Process closes the
-/// parent's copy of a Pipe it hands to a child.) Icecast is started as our child unless this
-/// account's is already on 127.0.0.1:8000; nothing is sent to anything else there (Icecast).
+/// parent's copy of a Pipe it hands to a child.) Icecast is started as our child, and
+/// nothing is sent to anything else on 127.0.0.1:8000 (Icecast).
 final class StreamService {
     private let config: Config
     private let sampleRate: Double
@@ -112,8 +112,9 @@ final class StreamService {
 
     // MARK: Icecast
 
-    /// For /v1/health: `running` (an Icecast of this account took the last connection),
-    /// `starting`, `taken` (something else answers on 127.0.0.1:8000 and gets nothing; see
+    /// For /v1/health: `running` (the Icecast the bridge started took the last connection),
+    /// `starting`, `taken` (something else answers on 127.0.0.1:8000 and gets nothing; from
+    /// 0.16.0 that includes an Icecast of this account the bridge didn't start; see
     /// Icecast), `exposed` (icecast.xml, the user's own, listens beyond loopback, so Icecast
     /// isn't run; from 0.15.1), `unchecked` (the bridge couldn't tell where Icecast would
     /// listen: icecast.xml can't be read or checked, or a running Icecast's sockets couldn't
@@ -127,9 +128,11 @@ final class StreamService {
     /// started again until the file changes.
     private var exposedConfig: Date?
 
-    /// Makes sure our Icecast is the one on 127.0.0.1:8000, then `next`: starts one if the
-    /// port is free, uses this account's if one is already there, and while anything else
-    /// answers, waits (checking every 5 s) rather than start a second one beside it.
+    /// Makes sure the bridge's own Icecast is the one on 127.0.0.1:8000, then `next`: starts
+    /// one if the port is free, and while anything else answers, waits (checking every 5 s)
+    /// rather than start a second one beside it. From 0.16.0 it doesn't adopt an Icecast it
+    /// didn't start, nor stop one: an earlier bridge's (Icecast.launched) is restarted, so
+    /// it runs with icecast.xml as it is now, checked; anyone else's is left running.
     private func ensureIcecast(then next: @escaping () -> Void) {
         let executable = config.icecast
         let child = icecast?.isRunning == true ? icecast?.processIdentifier : nil
@@ -149,23 +152,24 @@ final class StreamService {
             case .unconfined(let pid, let ports):
                 icecastIsUnconfined(pid: pid, ports: ports)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self.ensureIcecast(then: next) }
-            case .ours(let pid) where isStale(pid):
-                // Say, one that outlived a bridge before 0.9.0, still on the old addresses and mount.
-                Log.info("icecast: pid \(pid) started before icecast.xml last changed; restarting it")
-                kill(pid, SIGTERM)
-                waitForExit(pid) { [self] in
+            case .ours(let pid) where pid != icecast?.processIdentifier:
+                // One that outlived its bridge (a crash, say).
+                Log.info("icecast: pid \(pid), started by an earlier bridge, is still running; restarting it")
+                stopIcecast(pid) { [self] in
                     launchIcecast()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.ensureIcecast(then: next) }
                 }
-            case .ours(let pid):
+            case .ours(let pid) where isStale(pid):
+                Log.info("icecast: pid \(pid) started before icecast.xml last changed; restarting it")
+                stopIcecast(pid) { [self] in
+                    launchIcecast()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.ensureIcecast(then: next) }
+                }
+            case .ours:
                 icecastIsOurs()
-                guard pid != icecast?.processIdentifier else { return next() }
-                Log.info("icecast: this account's Icecast (pid \(pid)) is already on 127.0.0.1:8000; using it")
-                // Icecast only notices a dead source (say, ours before a restart) at its
-                // source-timeout, and refuses a new one until then; the mount is ours, so clear it.
-                killStaleSource(then: next)
+                next()
             case .free:
-                if icecast?.isRunning != true { launchIcecast() }
+                launchIcecast()
                 // Give a fresh Icecast a moment to bind, then check it's the one answering.
                 let wait: TimeInterval = icecastState == "failed" || held ? 5 : 1
                 DispatchQueue.main.asyncAfter(deadline: .now() + wait) { self.ensureIcecast(then: next) }
@@ -177,21 +181,21 @@ final class StreamService {
     }
 
     private func icecastIsOurs() {
-        if icecastState == "taken" { Log.info("icecast: 127.0.0.1:8000 is this account's Icecast again") }
-        if held { Log.info("icecast: this account's Icecast listens on loopback only; using it") }
+        if icecastState == "taken" { Log.info("icecast: 127.0.0.1:8000 is the bridge's Icecast again") }
+        if held { Log.info("icecast: the bridge's Icecast listens on loopback only; using it") }
         icecastState = "running"
     }
 
     private func icecastIsTaken() {
         if icecastState != "taken" {
-            Log.error("icecast: \(Icecast.NotOurs()); checking again every 5 s")
+            Log.error("icecast: \(Icecast.NotOurs()); checking again every 5 s. If it's an Icecast of yours (brew services, say), stop it: the bridge runs its own")
         }
         icecastState = "taken"
     }
 
-    /// Stops Icecast `pid` (ours, or this account's), which listens on `ports` beyond
-    /// loopback, and keeps it stopped until icecast.xml changes; or, `ports` nil, whose
-    /// sockets couldn't be listed, and tries again in 5 s.
+    /// Stops Icecast `pid` (the bridge's: connect and our child's listing check no other),
+    /// which listens on `ports` beyond loopback, and keeps it stopped until icecast.xml
+    /// changes; or, `ports` nil, whose sockets couldn't be listed, and tries again in 5 s.
     private func icecastIsUnconfined(pid: pid_t, ports: [UInt16]?) {
         let message: String
         if let ports {
@@ -204,39 +208,47 @@ final class StreamService {
         }
         if exposure != message { Log.error(message) }
         exposure = message
-        if let icecast, icecast.processIdentifier == pid {
-            if icecast.isRunning { icecast.terminate() }
-        } else {
-            kill(pid, SIGTERM)
-        }
+        stopIcecast(pid) {}
     }
 
-    /// Whether Icecast may run with icecast.xml: IcecastConfig.check found every listener
-    /// it declares on loopback, and no Icecast run with this version of it was found
+    /// Stops `pid` if it's the Icecast the bridge started (Icecast.stop: this bridge's
+    /// child, or the one an earlier bridge recorded), then `next` once it's gone. The child
+    /// is let go first, so its termination handler doesn't start another.
+    private func stopIcecast(_ pid: pid_t, then next: @escaping () -> Void) {
+        if let child = icecast, child.processIdentifier == pid {
+            icecast = nil
+            if child.isRunning { child.terminate() }
+        } else if !Icecast.stop(pid, executable: config.icecast) {
+            return next()
+        }
+        waitForExit(pid, then: next)
+    }
+
+    /// The bytes Icecast may run with: those of icecast.xml that IcecastConfig.check found
+    /// listening on loopback only, unless an Icecast run with this version of it was found
     /// listening beyond. A deleted icecast.xml is written again first.
-    private func configAllowsIcecast() -> Bool {
-        if let exposed = exposedConfig, exposed == configDate() ?? .distantPast { return false }
+    private func configAllowsIcecast() -> Data? {
+        if let exposed = exposedConfig, exposed == configDate() ?? .distantPast { return nil }
         exposedConfig = nil
         let verdict: IcecastConfig.Verdict
         do {
-            try IcecastConfig.prepare(listenHost: config.listenHost, icecast: config.icecast)
-            verdict = IcecastConfig.check()
+            verdict = try IcecastConfig.prepare(listenHost: config.listenHost, icecast: config.icecast)
         } catch {
             verdict = .unchecked("icecast.xml can't be written: \(error)")
         }
         switch verdict {
-        case .loopbackOnly:
+        case .loopbackOnly(let bytes):
             if held {
                 Log.info("icecast: icecast.xml listens on loopback only now; starting Icecast")
                 icecastState = "starting"
             }
             exposure = nil
-            return true
+            return bytes
         case .exposed(let problem), .unchecked(let problem):
             icecastState = verdict == .exposed(problem) ? "exposed" : "unchecked"
             if exposure != problem { Log.error("icecast: not started: \(problem)") }
             exposure = problem
-            return false
+            return nil
         }
     }
 
@@ -245,22 +257,17 @@ final class StreamService {
     }
 
     private func launchIcecast() {
-        guard configAllowsIcecast() else { return }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: config.icecast)
-        process.arguments = ["-c", Paths.icecastConfig.path]
-        process.currentDirectoryURL = Paths.support
-        process.standardOutput = logFile("icecast.stdout")
-        process.standardError = logFile("icecast.stdout")
-        process.terminationHandler = { [weak self] p in
-            DispatchQueue.main.async {
-                guard let self, !self.stopping, !self.held else { return }
-                Log.error("icecast: exited with status \(p.terminationStatus); restarting in 2 s")
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.launchIcecast() }
-            }
-        }
+        guard icecast?.isRunning != true, let checked = configAllowsIcecast() else { return }
         do {
-            try process.run()
+            let process = try Icecast.launch(executable: config.icecast, config: checked, output: logFile("icecast.stdout")) { [weak self] p in
+                DispatchQueue.main.async {
+                    // Only the child the bridge still runs: not one it stopped itself.
+                    guard let self, p === self.icecast, !self.stopping, !self.held else { return }
+                    Log.error("icecast: exited with status \(p.terminationStatus); restarting in 2 s")
+                    self.icecast = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.launchIcecast() }
+                }
+            }
             icecast = process
             Log.info("icecast: started, pid \(process.processIdentifier)")
         } catch {
@@ -283,23 +290,6 @@ final class StreamService {
     private func waitForExit(_ pid: pid_t, tries: Int = 50, then next: @escaping () -> Void) {
         guard kill(pid, 0) == 0, tries > 0 else { return next() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { self.waitForExit(pid, tries: tries - 1, then: next) }
-    }
-
-    private func killStaleSource(then next: @escaping () -> Void) {
-        let path = "/admin/killsource?mount=\(mount)"
-        let executable = config.icecast
-        offMain({ Result { try Icecast.admin(path, executable: executable, caller: "stale source") } }) { [self] result in
-            switch result {
-            // 200 with "Source Removed" if there was one; 400 if the mount was free.
-            case .success(let (status, body)) where status == 200 && body.contains("Removed"):
-                Log.info("icecast: removed a stale source from the stream's mount")
-            case .failure(is Icecast.NotOurs):
-                icecastIsTaken()
-            default:
-                break
-            }
-            next()
-        }
     }
 
     /// An admin page from our Icecast (Icecast.admin), or nil: not 200, or not our Icecast.
@@ -381,12 +371,6 @@ final class StreamService {
     }
 
     private func logFile(_ name: String) -> FileHandle {
-        let url = Paths.logs.appendingPathComponent(name)
-        if !FileManager.default.fileExists(atPath: url.path) {
-            FileManager.default.createFile(atPath: url.path, contents: nil)
-        }
-        guard let handle = try? FileHandle(forWritingTo: url) else { return .nullDevice }
-        handle.seekToEndOfFile()
-        return handle
+        (try? PrivateFile.appending(Paths.logs.appendingPathComponent(name))) ?? .nullDevice
     }
 }

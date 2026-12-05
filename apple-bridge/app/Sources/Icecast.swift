@@ -4,30 +4,33 @@ import Foundation
 /// Talking to the bridge's Icecast on 127.0.0.1:8000, and only to it.
 ///
 /// Anything that carries Icecast's passwords, the stream's mount or its audio goes over a
-/// connection that `connect` has checked reached an Icecast of this account: a process run
-/// by this user from config.json's `icecast`, holding the other end of this very connection
+/// connection that `connect` has checked reached the Icecast the bridge started: from
+/// 0.16.0 the process `launch` recorded (its pid and start time; before, any process of this
+/// user running config.json's `icecast`), holding the other end of this very connection
 /// (the same addresses and ports, which no other connection can have). Whatever else
-/// answers on the port gets nothing. On macOS another account can listen on a free
-/// 127.0.0.1:8000 before the bridge starts it, and anyone can beside a wildcard bind of
-/// their own; neither can pass as a process of this user. And from 0.15.2, only to one that
-/// a complete listing of its sockets shows listening on loopback alone: not one with a
-/// listener on the network, which would skip StreamRelay, nor one the bridge couldn't list.
+/// answers on the port gets nothing: another account's server (on macOS one can listen on
+/// a free 127.0.0.1:8000 before the bridge starts its own, and anyone can beside a wildcard
+/// bind of their own), or an Icecast of this account the bridge didn't start (brew
+/// services, say). And from 0.15.2, only to one that a complete listing of its sockets
+/// shows listening on loopback alone: not one with a listener on the network, which would
+/// skip StreamRelay, nor one the bridge couldn't list. The bridge stops no Icecast but the
+/// one it started (`stop`).
 enum Icecast {
     static let port: UInt16 = 8000
 
     struct NotOurs: Error, CustomStringConvertible {
         var port = Icecast.port
-        var description: String { "something else answered on 127.0.0.1:\(port), not this account's Icecast; sent it nothing" }
+        var description: String { "something else answered on 127.0.0.1:\(port), not the Icecast this bridge started; sent it nothing" }
     }
 
-    /// An Icecast of this account took the connection, but it listens beyond loopback, or
-    /// the bridge couldn't list what it listens on (`ports` nil). It was sent nothing.
+    /// The Icecast the bridge started took the connection, but it listens beyond loopback,
+    /// or the bridge couldn't list what it listens on (`ports` nil). It was sent nothing.
     struct Unconfined: Error, CustomStringConvertible {
         var pid: pid_t
         var ports: [UInt16]?
         var description: String {
-            guard let ports else { return "couldn't list what this account's Icecast (pid \(pid)) listens on; sent it nothing" }
-            return "this account's Icecast (pid \(pid)) listens on port \(ports.map(String.init).joined(separator: ", ")) beyond the Mac itself; sent it nothing"
+            guard let ports else { return "couldn't list what the bridge's Icecast (pid \(pid)) listens on; sent it nothing" }
+            return "the bridge's Icecast (pid \(pid)) listens on port \(ports.map(String.init).joined(separator: ", ")) beyond the Mac itself; sent it nothing"
         }
     }
 
@@ -39,11 +42,12 @@ enum Icecast {
     enum Holder: Equatable {
         /// Nothing listens on the port.
         case free
-        /// An Icecast of this account took the connection.
+        /// The Icecast the bridge started took the connection (`launched`): this bridge's, or
+        /// an earlier one's.
         case ours(pid_t)
         /// Something else did.
         case taken
-        /// An Icecast of this account did, but isn't on loopback only, or couldn't be listed.
+        /// The Icecast the bridge started did, but isn't on loopback only, or couldn't be listed.
         case unconfined(pid_t, [UInt16]?)
     }
 
@@ -62,10 +66,10 @@ enum Icecast {
         }
     }
 
-    /// A connection to 127.0.0.1:`port` that an Icecast of this account has accepted, and
-    /// that Icecast's pid. Throws NotOurs (the socket closed, nothing sent) when something
-    /// else took it, Unconfined when that Icecast isn't shown to listen on loopback only,
-    /// and BridgeError when nothing did.
+    /// A connection to 127.0.0.1:`port` that the Icecast the bridge started has accepted,
+    /// and its pid. Throws NotOurs (the socket closed, nothing sent) when something else
+    /// took it, Unconfined when that Icecast isn't shown to listen on loopback only, and
+    /// BridgeError when nothing did.
     static func connect(executable: String, port: UInt16 = port, timeout: TimeInterval = 2, caller: String) throws -> (Int32, pid_t) {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { throw BridgeError("socket(): \(String(cString: strerror(errno)))") }
@@ -97,7 +101,7 @@ enum Icecast {
             throw NotOurs(port: port)
         }
         // The connection appears among Icecast's sockets once it accepts it, at once in practice.
-        let candidates = processes(executable: executable)
+        let candidates = launched(executable: executable).map { [$0] } ?? []
         let deadline = Date().addingTimeInterval(timeout)
         repeat {
             for pid in candidates where accepted(pid: pid, port: port, from: UInt16(bigEndian: local.sin_port), caller: caller) {
@@ -114,22 +118,68 @@ enum Icecast {
         throw NotOurs(port: port)
     }
 
-    /// The processes of this user running `executable` (symlinks resolved, as Homebrew's are).
-    static func processes(executable: String) -> [pid_t] {
-        let want = URL(fileURLWithPath: executable).resolvingSymlinksInPath().path
-        let uid = getuid()
-        let count = proc_listpids(UInt32(PROC_UID_ONLY), uid, nil, 0)
-        guard count > 0 else { return [] }
-        var pids = [pid_t](repeating: 0, count: Int(count) / MemoryLayout<pid_t>.stride + 16)
-        let got = proc_listpids(UInt32(PROC_UID_ONLY), uid, &pids, Int32(pids.count * MemoryLayout<pid_t>.stride))
-        return pids.prefix(Int(got) / MemoryLayout<pid_t>.stride).filter { pid in
-            guard pid > 0 else { return false }
-            var info = proc_bsdinfo()
-            let size = Int32(MemoryLayout<proc_bsdinfo>.size)
-            var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
-            return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size && info.pbi_uid == uid
-                && proc_pidpath(pid, &path, UInt32(path.count)) > 0 && String(cString: path) == want
+    // MARK: The Icecast the bridge started
+
+    /// Starts Icecast with `config`, the bytes IcecastConfig checked (0.16.0): from a copy
+    /// no name leads to, on its stdin (`-c /dev/stdin`), so no later change to icecast.xml,
+    /// nor any file swapped in, is what it runs with. A reload (SIGHUP) finds stdin at its
+    /// end, fails, and Icecast keeps the config it has. Records the process (`launched`).
+    static func launch(executable: String, config: Data, output: FileHandle,
+                       onExit: @escaping (Process) -> Void) throws -> Process {
+        let copy = try PrivateFile.unlinkedCopy(config, in: Paths.support)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = ["-c", "/dev/stdin"]
+        process.currentDirectoryURL = Paths.support
+        process.standardInput = FileHandle(fileDescriptor: copy, closeOnDealloc: true)
+        process.standardOutput = output
+        process.standardError = output
+        process.terminationHandler = onExit
+        try process.run()
+        do {
+            let (seconds, micros) = try startTime(process.processIdentifier)
+            try PrivateFile.replaceAtomically(Paths.icecastLaunch, with: Data("\(process.processIdentifier) \(seconds) \(micros)\n".utf8))
+        } catch {
+            // Unrecorded, nothing would use it, nor stop it after this bridge.
+            process.terminate()
+            throw error
         }
+        return process
+    }
+
+    /// The pid of the Icecast the bridge started (this bridge, or an earlier one), if it's
+    /// still running: the process `launch` recorded, by its pid and start time (so not
+    /// another that has its pid since), of this user, running `executable` (symlinks
+    /// resolved, as Homebrew's are).
+    static func launched(executable: String) -> pid_t? {
+        guard let data = try? PrivateFile.contents(Paths.icecastLaunch) else { return nil }
+        let fields = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isWhitespace)
+        guard fields.count == 3, let pid = pid_t(fields[0]), pid > 0, let seconds = UInt64(fields[1]), let micros = UInt64(fields[2]),
+              let (started, startedMicros) = try? startTime(pid), started == seconds, startedMicros == micros
+        else { return nil }
+        var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        guard proc_pidpath(pid, &path, UInt32(path.count)) > 0,
+              String(cString: path) == URL(fileURLWithPath: executable).resolvingSymlinksInPath().path
+        else { return nil }
+        return pid
+    }
+
+    /// SIGTERM to `pid` if it's the Icecast the bridge started (`launched`), and only then:
+    /// the bridge stops no other process (0.16.0). Whether it was sent.
+    @discardableResult
+    static func stop(_ pid: pid_t, executable: String) -> Bool {
+        guard launched(executable: executable) == pid else { return false }
+        return kill(pid, SIGTERM) == 0
+    }
+
+    /// When `pid` started, if it's a process of this user.
+    private static func startTime(_ pid: pid_t) throws -> (UInt64, UInt64) {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_uid == getuid() else {
+            throw BridgeError("can't read pid \(pid)'s start time")
+        }
+        return (info.pbi_start_tvsec, info.pbi_start_tvusec)
     }
 
     /// Whether `pid` holds the server end of the connection 127.0.0.1:`from` → 127.0.0.1:`port`.
@@ -138,11 +188,6 @@ enum Icecast {
             socket.state == TSI_S_ESTABLISHED && socket.localPort == port && socket.foreignPort == from
                 && socket.localIsLoopback && socket.foreignIsLoopback
         }
-    }
-
-    /// Whether `pid` listens on `port`.
-    static func listens(pid: pid_t, port: UInt16 = port, caller: String) -> Bool {
-        (tcpSockets(pid, for: "\(caller), listens") ?? []).contains { $0.state == TSI_S_LISTEN && $0.localPort == port }
     }
 
     /// The ports `pid` listens on at an address other than loopback (0.15.1): every address,

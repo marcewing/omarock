@@ -1,10 +1,14 @@
 #!/bin/zsh
-# Where the bridge lets its Icecast listen (0.15.1, failing closed from 0.15.2):
-# IcecastConfig.check, which reads a user's own icecast.xml before Icecast is started with
-# it, IcecastConfig.prepare, which never writes over one, and Icecast.exposedPorts and
-# Icecast.connect, which check what a running Icecast listens on. Built on their own with swiftc; the support
-# folder is a scratch one (OMAROCK_BRIDGE_SUPPORT), so nothing of the live bridge is read.
-# Homebrew's icecast runs with throwaway configs on free ports, never 8000.
+# Where the bridge lets its Icecast listen (0.15.1, failing closed from 0.15.2), and which
+# Icecast and files it acts on (0.16.0): IcecastConfig.check, which reads a user's own
+# icecast.xml before Icecast is started with it, IcecastConfig.prepare, which never writes
+# over one (nor through a link, nor into a file swapped in after its check), Icecast.launch,
+# which runs Icecast with the bytes that were checked, Icecast.stop, which stops only the
+# Icecast the bridge started, and Icecast.exposedPorts and Icecast.connect, which check
+# what a running Icecast listens on and whose it is. Also the secrets, bridge.log and the
+# support folder, which are never written through a link. Built on their own with swiftc;
+# the support folder is a scratch one (OMAROCK_BRIDGE_SUPPORT), so nothing of the live
+# bridge is read. Homebrew's icecast runs with throwaway configs on free ports, never 8000.
 #
 #   apple-bridge/test-icecast.zsh
 setopt nounset pipefail
@@ -26,7 +30,13 @@ import Foundation
 // prepare EXE: writes the support folder's icecast.xml as the bridge does, then checks it.
 // ports PID: the ports it listens on beyond loopback, or "nil". holder EXE PORT: who
 // takes a connection to 127.0.0.1:PORT. listings PID N PORT: N listings, as "complete
-// (with PORT) / nil / wrong".
+// (with PORT) / nil / wrong". race EXE swap|link N: prepare N times while another thread
+// swaps icecast.xml with a user's file, or with a link to one; "intact" if the user's
+// bytes are still there. launch EXE FILE: Icecast.launch with FILE's bytes; its pid.
+// checked-launch EXE FILE: checks icecast.xml, puts FILE in its place, then launches with
+// the bytes checked; its pid. stop EXE PID: whether Icecast.stop signalled it. launched
+// EXE: Icecast.launched. token, support: "ok" or "error: why". log TEXT: to bridge.log.
+final class Flag: @unchecked Sendable { var stop = false }
 func say(_ verdict: IcecastConfig.Verdict) -> String {
     switch verdict {
     case .loopbackOnly: return "ok"
@@ -61,6 +71,47 @@ case "listings":
         }
     }
     print("\(complete) \(unknown) \(wrong)")
+case "race":
+    try! Paths.makeSupportPrivate()
+    let path = Paths.icecastConfig.path
+    let other = Paths.support.appendingPathComponent("other.xml").path
+    let target = Paths.support.appendingPathComponent("user.xml").path
+    let user = Data("<icecast><!-- the user's own: no marker --></icecast>\n".utf8)
+    _ = try? IcecastConfig.prepare(listenHost: "a", icecast: args[2])
+    if args[3] == "link" {
+        FileManager.default.createFile(atPath: target, contents: user)
+        symlink(target, other)
+    } else {
+        FileManager.default.createFile(atPath: other, contents: user)
+    }
+    let flag = Flag()
+    let swapper = Thread { while !flag.stop { _ = renamex_np(path, other, UInt32(RENAME_SWAP)) } }
+    swapper.start()
+    for i in 0..<Int(args[4])! { _ = try? IcecastConfig.prepare(listenHost: i % 2 == 0 ? "a" : "b", icecast: args[2]) }
+    flag.stop = true
+    Thread.sleep(forTimeInterval: 0.2)
+    let files = args[3] == "link" ? [target] : [path, other]
+    print(files.contains { (try? Data(contentsOf: URL(fileURLWithPath: $0))) == user } ? "intact" : "overwritten")
+case "launch":
+    try! Paths.makeSupportPrivate()
+    let bytes = try! Data(contentsOf: URL(fileURLWithPath: args[3]))
+    print(try! Icecast.launch(executable: args[2], config: bytes, output: .nullDevice) { _ in }.processIdentifier)
+case "checked-launch":
+    guard case .loopbackOnly(let bytes) = IcecastConfig.check() else { print("refused"); exit(1) }
+    try! FileManager.default.removeItem(at: Paths.icecastConfig)
+    try! FileManager.default.copyItem(at: URL(fileURLWithPath: args[3]), to: Paths.icecastConfig)
+    print(try! Icecast.launch(executable: args[2], config: bytes, output: .nullDevice) { _ in }.processIdentifier)
+case "stop":
+    print(Icecast.stop(pid_t(args[3])!, executable: args[2]))
+case "launched":
+    print(Icecast.launched(executable: args[2]).map { String($0) } ?? "nil")
+case "token":
+    do { _ = try Secrets.token(); print("ok") } catch { print("error: \(error)") }
+case "support":
+    do { try Paths.makeSupportPrivate(); print("ok") } catch { print("error: \(error)") }
+case "log":
+    Log.info(args[2])
+    Log.flush()
 default:
     exit(2)
 }
@@ -187,7 +238,7 @@ chmod 600 "$OMAROCK_BRIDGE_SUPPORT/icecast.xml"
 cmp -s "$scratch/network-address.xml" "$OMAROCK_BRIDGE_SUPPORT/icecast.xml"
 check "an unreadable one (chmod 000): left as it is" $? "it changed"
 [[ $v == "unchecked: icecast.xml can't be read (Permission denied)"* ]]; check "and unchecked" $? "$v"
-rm "$OMAROCK_BRIDGE_SUPPORT/icecast.xml"
+rm -f "${OMAROCK_BRIDGE_SUPPORT:?}/icecast.xml"
 v=$("$scratch/check" check)
 [[ $v == "unchecked: icecast.xml can't be read (No such file or directory)"* ]]; check "no icecast.xml: unchecked" $? "$v"
 v=$("$scratch/check" prepare ${commands[icecast]:A} 2>/dev/null)
@@ -201,18 +252,68 @@ v=$("$scratch/check" config 2>/dev/null)
 print -r -- '{ "listenHost": "127.0.0.1" }' >"$OMAROCK_BRIDGE_SUPPORT/config.json"
 chmod 000 "$OMAROCK_BRIDGE_SUPPORT/config.json"
 v=$("$scratch/check" config 2>/dev/null)
-rm -f "$OMAROCK_BRIDGE_SUPPORT/config.json"
+rm -f "${OMAROCK_BRIDGE_SUPPORT:?}/config.json"
 [[ $v == error ]]; check "an unreadable config.json: an error" $? "$v"
 
-# --- What a running Icecast listens on ---
+# --- Swapped in after the check: prepare writes only into the file it checked ---
+# Another thread keeps swapping icecast.xml with a user's file (no marker), or with a link
+# to one, while prepare runs: the user's bytes must survive. (At ea4a37f, which checked by
+# path and then opened by path to write, both are overwritten.)
+for kind in swap link; do
+  v=$("$scratch/check" race ${commands[icecast]:A} $kind 2000 2>/dev/null)
+  [[ $v == intact ]]; check "a user's file $([[ $kind == swap ]] && print "swapped in" || print "behind a link swapped in") while prepare runs 2000 times: left alone" $? "$v"
+  rm -f "${OMAROCK_BRIDGE_SUPPORT:?}"/{icecast,other,user}.xml
+done
+v=$("$scratch/check" prepare ${commands[icecast]:A} 2>/dev/null)
+[[ $v == ok ]]; check "then prepare writes the bridge's own again" $? "$v"
+
+# --- The bridge's own files: never through a link, never one it can't read ---
+mv "$OMAROCK_BRIDGE_SUPPORT/token" "$scratch/token.saved"
+print -r -- "the user's" >"$scratch/elsewhere"
+ln -s "$scratch/elsewhere" "$OMAROCK_BRIDGE_SUPPORT/token"
+v=$("$scratch/check" token 2>/dev/null)
+[[ $v == "error: "*"it's a link"* && $(<"$scratch/elsewhere") == "the user's" ]]
+check "a link where the token goes: not followed, an error" $? "$v"
+rm -f "${OMAROCK_BRIDGE_SUPPORT:?}/token"
+: >"$OMAROCK_BRIDGE_SUPPORT/token"
+v=$("$scratch/check" token 2>/dev/null)
+[[ $v == ok && $(wc -c <"$OMAROCK_BRIDGE_SUPPORT/token") -eq 65 ]]; check "an empty token: a new one, in that file" $? "$v"
+chmod 000 "$OMAROCK_BRIDGE_SUPPORT/token"
+v=$("$scratch/check" token 2>/dev/null)
+chmod 600 "$OMAROCK_BRIDGE_SUPPORT/token"
+[[ $v == "error: "*"Permission denied"* && $(wc -c <"$OMAROCK_BRIDGE_SUPPORT/token") -eq 65 ]]
+check "an unreadable token: an error, not replaced" $? "$v"
+mv -f "$scratch/token.saved" "$OMAROCK_BRIDGE_SUPPORT/token"
+mkdir -p "$OMAROCK_BRIDGE_SUPPORT/log"
+rm -f "${OMAROCK_BRIDGE_SUPPORT:?}/log/bridge.log"
+ln -s "$scratch/elsewhere" "$OMAROCK_BRIDGE_SUPPORT/log/bridge.log"
+"$scratch/check" log "a line" 2>/dev/null
+[[ $(<"$scratch/elsewhere") == "the user's" ]]; check "a link where bridge.log goes: not written through" $? "$(<"$scratch/elsewhere")"
+rm -f "${OMAROCK_BRIDGE_SUPPORT:?}/log/bridge.log"
+mkdir "$scratch/other-support"
+ln -s "$scratch/other-support" "$scratch/linked-support"
+v=$(OMAROCK_BRIDGE_SUPPORT=$scratch/linked-support "$scratch/check" support 2>/dev/null)
+[[ $v == "error: "*"isn't a folder of this account's"* ]]; check "a support folder that's a link: an error, left as it is" $? "$v"
+
+# --- What a running Icecast listens on, and whose it is ---
 free_port() { python3 -I -c 'import socket; s=socket.socket(socket.AF_INET6); s.bind(("::", 0)); print(s.getsockname()[1])'; }
 mkdir -p "$scratch/logs" "$scratch/web"
-run() {  # name: starts Icecast with it, waits until it listens, prints its pid
-  icecast -c "$scratch/$1.xml" >/dev/null 2>&1 &
-  local pid=$! i
-  pids+=($pid)
-  for i in {1..40}; do lsof -nP -a -p $pid -iTCP -sTCP:LISTEN >/dev/null 2>&1 && break; sleep 0.1; done
+listens() {  # pid: waits until it listens
+  local i
+  for i in {1..40}; do lsof -nP -a -p $1 -iTCP -sTCP:LISTEN >/dev/null 2>&1 && break; sleep 0.1; done
   sleep 0.2
+}
+run() {  # name: starts Icecast with it as anyone could, waits until it listens, prints its pid
+  icecast -c "$scratch/$1.xml" >/dev/null 2>&1 &
+  local pid=$!
+  pids+=($pid)
+  listens $pid
+  print -r -- $pid
+}
+launch() {  # name: starts it as the bridge does (Icecast.launch), likewise
+  local pid=$("$scratch/check" launch ${commands[icecast]:A} "$scratch/$1.xml" 2>/dev/null)
+  pids+=($pid)
+  listens $pid
   print -r -- $pid
 }
 stop() {  # and waits until it's gone (it's not this shell's child: run is in a subshell)
@@ -220,33 +321,91 @@ stop() {  # and waits until it's gone (it's not this shell's child: run is in a 
   kill $1 2>/dev/null
   for i in {1..50}; do kill -0 $1 2>/dev/null || break; sleep 0.1; done
 }
+alive() { kill -0 $1 2>/dev/null; }
+gone() {  # pid: waits until it's gone
+  local i
+  for i in {1..50}; do alive $1 || break; sleep 0.1; done
+  ! alive $1
+}
 
 p=$(free_port)
 config run-loopback "<listen-socket><port>$p</port><bind-address>127.0.0.1</bind-address></listen-socket>
     <listen-socket><port>$p</port><bind-address>::1</bind-address><shoutcast-mount>/live</shoutcast-mount></listen-socket>"
 [[ $(verdict run-loopback) == ok ]]; check "loopback on $p and ::1 with a shoutcast port: the file passes" $? "$(verdict run-loopback)"
+
+# One the bridge didn't start (brew services, say): used for nothing, stopped by nothing.
 pid=$(run run-loopback)
+v=$("$scratch/check" holder ${commands[icecast]:A} $p)
+[[ $v == taken ]]; check "an Icecast the bridge didn't start: Icecast.connect sends it nothing (taken)" $? "$v"
+v=$("$scratch/check" stop ${commands[icecast]:A} $pid)
+[[ $v == false ]] && alive $pid; check "and Icecast.stop leaves it running" $? "$v"
+print -r -- "$pid 0 0" >"$OMAROCK_BRIDGE_SUPPORT/icecast.launch"
+v=$("$scratch/check" holder ${commands[icecast]:A} $p)/$("$scratch/check" stop ${commands[icecast]:A} $pid)
+[[ $v == taken/false ]] && alive $pid; check "a launch record with its pid but another start time: still not the bridge's" $? "$v"
+stop $pid
+
+# The one the bridge started.
+pid=$(launch run-loopback)
 listening=$(lsof -nP -a -p $pid -iTCP -sTCP:LISTEN 2>/dev/null | awk 'NR>1{print $9}' | sort | tr '\n' ' ')
 ports=$("$scratch/check" ports $pid)
 [[ -z $ports && $listening == *"127.0.0.1:$p"* && $listening == *"[::1]:$((p + 1))"* ]]
-check "and Icecast runs on loopback only: nothing exposed" $? "listening: $listening; exposed: $ports"
+check "the bridge's Icecast runs on loopback only: nothing exposed" $? "listening: $listening; exposed: $ports"
+[[ $(ps -o args= -p $pid) == *" -c /dev/stdin" ]]; check "from the bytes on its stdin, not a file" $? "$(ps -o args= -p $pid)"
 code=$(curl -s -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:$p/nothing.ogg)
 [[ $code == 404 ]]; check "it answers on 127.0.0.1:$p" $? "$code"
 v=$("$scratch/check" holder ${commands[icecast]:A} $p)
 [[ $v == "ours($pid)" ]]; check "Icecast.connect uses it" $? "$v"
-stop $pid
+v=$("$scratch/check" stop ${commands[icecast]:A} $pid)
+[[ $v == true ]] && gone $pid; check "and Icecast.stop stops it" $? "$v"
 v=$("$scratch/check" ports $pid)
 [[ $v == nil ]]; check "once it's gone, its listing is nil, not empty" $? "$v"
+v=$("$scratch/check" launched ${commands[icecast]:A})
+[[ $v == nil ]]; check "and it's no longer the bridge's launch" $? "$v"
+
+# Icecast runs with the bytes that were checked: icecast.xml replaced after the check, by
+# one on every address, isn't what it runs with, nor what a reload (SIGHUP) reads.
+p=$(free_port)
+config checked "<listen-socket><port>$p</port><bind-address>127.0.0.1</bind-address></listen-socket>"
+config swapped "<listen-socket><port>$p</port></listen-socket>"
+cp "$scratch/checked.xml" "$OMAROCK_BRIDGE_SUPPORT/icecast.xml"
+pid=$("$scratch/check" checked-launch ${commands[icecast]:A} "$scratch/swapped.xml" 2>/dev/null)
+pids+=($pid)
+listens $pid
+ports=$("$scratch/check" ports $pid)
+cmp -s "$scratch/swapped.xml" "$OMAROCK_BRIDGE_SUPPORT/icecast.xml" && [[ -z $ports ]]
+check "icecast.xml swapped for one on every address after the check: Icecast runs with the checked bytes" $? "exposed: '$ports'"
+kill -HUP $pid; sleep 2.5
+ports=$("$scratch/check" ports $pid)
+alive $pid && [[ -z $ports ]]; check "and after a reload (SIGHUP), still: loopback only" $? "exposed: '$ports'"
+"$scratch/check" stop ${commands[icecast]:A} $pid >/dev/null
+gone $pid
+# For comparison, ea4a37f's launch: the path, read when Icecast opens it.
+cp "$scratch/checked.xml" "$OMAROCK_BRIDGE_SUPPORT/icecast.xml"
+v=$("$scratch/check" check)
+cp "$scratch/swapped.xml" "$OMAROCK_BRIDGE_SUPPORT/icecast.xml"
+icecast -c "$OMAROCK_BRIDGE_SUPPORT/icecast.xml" >/dev/null 2>&1 &
+pid=$!
+pids+=($pid)
+listens $pid
+ports=$("$scratch/check" ports $pid)
+stop $pid
+[[ $v == ok && -n $ports && $ports != nil ]]; check "(by path, as at ea4a37f, the same swap runs on every address: $ports)" $? "$v, '$ports'"
+rm -f "${OMAROCK_BRIDGE_SUPPORT:?}/icecast.xml"
 
 # Every address, with a shoutcast port (port + 1): on free ports, for a moment.
 p=$(free_port)
 config run-every "<listen-socket><port>$p</port><shoutcast-mount>/live</shoutcast-mount></listen-socket>"
-pid=$(run run-every)
+pid=$(launch run-every)
 ports=$("$scratch/check" ports $pid)
 v=$("$scratch/check" holder ${commands[icecast]:A} $p)
-stop $pid
-[[ $ports == "$p $((p + 1))" ]]; check "an Icecast on every address: exposedPorts finds $p and $((p + 1))" $? "got '$ports'"
+"$scratch/check" stop ${commands[icecast]:A} $pid >/dev/null
+gone $pid
+[[ $ports == "$p $((p + 1))" ]]; check "the bridge's Icecast on every address: exposedPorts finds $p and $((p + 1))" $? "got '$ports'"
 [[ $v == "unconfined($pid, Optional([$p, $((p + 1))]))" ]]; check "and Icecast.connect won't use it" $? "$v"
+pid=$(run run-every)
+v=$("$scratch/check" holder ${commands[icecast]:A} $p)/$("$scratch/check" stop ${commands[icecast]:A} $pid)
+[[ $v == taken/false ]] && alive $pid; check "one on every address the bridge didn't start: sent nothing, left running" $? "$v"
+stop $pid
 
 # A process with thousands of descriptors, opening and closing more all the time, and a
 # listener on every address past them all: each listing finds it, or is nil; none is
