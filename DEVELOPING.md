@@ -71,8 +71,8 @@ mpd with mpd's `null` output, or a private PipeWire.
 | `radio/` | omarock-radio, the relay mpd plays internet radio through: public servers only (below, "Stations, through public servers only") |
 | `apple-bridge/` | The Apple Music bridge, a macOS app, and its API (`API.md`) |
 | `patches/` | The mpd-mpris patch that makes Apple Music's stream play well, and the mpd one (merged upstream) |
-| `tools/` | Installers (`install-audio`, `install-spotify`, `install-sxm`, `update-soloist`, `build-mpd-mpris`; `pin-sxm` writes `sxm/requirements.txt`), CLIs (`omarock-am`, `omarock-sp`, `omarock-volume`, `omarock-account`, `omarock-sources`, `omarock-resolve`), how `./install` and `omarock-account` change your files (`omarock-files`), the panel's cover fetcher (`omarock-art`), and the test harness (`capture/`) |
-| `tests/` | node tests for the pure helpers, `test_art.py` for `tools/omarock-art`, and `test_install_files.py` for how `./install` changes your files |
+| `tools/` | Installers (`install-audio`, `install-spotify`, `install-sxm`, `install-radio`, `update-soloist`, `build-mpd-mpris`; `pin-sxm` writes `sxm/requirements.txt`), CLIs (`omarock-am`, `omarock-sp`, `omarock-volume`, `omarock-account`, `omarock-sources`, `omarock-resolve`), how `./install` and `omarock-account` change your files (`omarock-files`), the panel's cover fetcher (`omarock-art`), and the test harness (`capture/`) |
+| `tests/` | node tests for the pure helpers, `test_art.py` for `tools/omarock-art`, `test_install_files.py` for how `./install` changes your files, and `test_install_sound.py` for the sound step's output names |
 
 ## How it works
 
@@ -470,6 +470,7 @@ python3 -I tests/test_art.py
 python3 -I tests/test_install_files.py                  # ./install's file helpers, in a scratch home
 python3 -I tests/test_bridge_token.py                   # the bridge's token goes only to the bridge it came from
 python3 -I radio/test_relay.py                          # omarock-radio: public servers only, no playlists
+python3 -I tests/test_install_sound.py                  # an output's name never reaches the terminal raw
 python3 -I spotify/test_soloist_shim.py
 dbus-run-session -- python3 -I spotify/test_mpris.py
 apple-bridge/test-scripts.zsh                           # on a Mac: the bridge scripts

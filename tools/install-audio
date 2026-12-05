@@ -40,11 +40,12 @@ device=$HOME/.config/omarock/audio-output-device.json
 if [[ -z $output && -s $saved ]]; then output=$(<"$saved"); fi
 if [[ -z $output ]]; then
   echo "install-audio: which output should omarock play into? Run again with --output NAME, one of:" >&2
-  pactl list sinks short 2>/dev/null | awk '{print "  " $2}' >&2
+  # Only the names it takes: one with control characters in it isn't shown.
+  pactl list sinks short 2>/dev/null | awk '$2 ~ /^[A-Za-z0-9._:-]+$/ {print "  " $2}' >&2
   exit 2
 fi
 if [[ ! $output =~ ^[A-Za-z0-9._:-]+$ ]]; then
-  echo "install-audio: \"$output\" doesn't look like a sink's node name" >&2
+  echo "install-audio: that doesn't look like a sink's node name (letters, digits and . _ : - only)" >&2
   exit 2
 fi
 repo=$(cd "$(dirname "$0")/.." && pwd)
