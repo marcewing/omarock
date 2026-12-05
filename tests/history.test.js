@@ -23,6 +23,15 @@ test("not songs: a station saying its own name, an ad, nothing playing", () => {
   assert.equal(History.entryFor("apple", { title: "Song", artist: "x" }), null, "no id to play it by")
 })
 
+test("a stream's address is no song of yours: not kept, and not read back", () => {
+  const stream = "http://100.64.0.10:8000/omarock-0123456789abcdef0123456789abcdef.ogg"
+  assert.equal(History.entryFor("local", { title: "omarock-0123456789abcdef0123456789abcdef", artist: "", file: stream }), null)
+  assert.equal(History.entryFor("local", { title: "Stream", artist: "", file: "https://radio.example/x.aac" }), null)
+  const text = [JSON.stringify({ at: 1, source: "local", title: "omarock-0123456789abcdef0123456789abcdef", file: stream }),
+    JSON.stringify({ at: 2, source: "local", title: "Sinews", file: "Drive Like Jehu/Yank Crime/01 Here Come the Rome Plows.mp3" })].join("\n")
+  assert.deepEqual(History.parse(text).map(e => e.title), ["Sinews"])
+})
+
 test("one play from the next: the file, the id, or the station's song", () => {
   const a = History.entryFor("radio", { title: "One", artist: "U2", station: "WCYY" })
   const b = History.entryFor("radio", { title: "Two", artist: "U2", station: "WCYY" })

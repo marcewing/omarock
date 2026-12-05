@@ -3345,6 +3345,10 @@ Panel {
       root.say(root.settingsProblem)
       return false
     }
+    // Apple Music switched off while mpd plays the Mac's stream: leave it
+    // first, as a switch to local music does, while the panel still knows
+    // the stream for Apple Music's.
+    if (key === "appleMusic" && value !== true && root.mpdOnApple) root.switchToLocal(false)
     root.fileSettings = Settings.withValue(root.fileSettings, key, value)
     // Time Machine switched off forgets its year: on again, it starts off.
     if (key === "timeMachine" && value !== true) root.fileSettings = Settings.withValue(root.fileSettings, "timeMachineYear", 0)

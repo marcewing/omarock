@@ -703,10 +703,14 @@ function formatTotal(seconds) {
   return h + " h" + (m > 0 ? " " + m + " min" : "")
 }
 
+// A song's title: its Title tag, else its file's name. A stream's address
+// is never a title (the Apple Music bridge's has a secret in it): its Name
+// tag (the station's), else "Stream".
 function songTitle(song) {
   if (!song) return ""
   if (song.title) return song.title
   var file = String(song.file || "")
+  if (file !== "" && !isLocalFile(file)) return song.name || "Stream"
   var name = file.slice(file.lastIndexOf("/") + 1)
   var dot = name.lastIndexOf(".")
   return dot > 0 ? name.slice(0, dot) : name

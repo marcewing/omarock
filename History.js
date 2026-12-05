@@ -11,6 +11,12 @@ var DAY = 24 * 3600 * 1000
 
 function trimmed(value) { return String(value || "").trim() }
 
+// A file of yours, in mpd's music folder: not a stream's address, which
+// isn't a song of yours (and the Apple Music bridge's has a secret in it).
+function localFile(file) {
+  return typeof file === "string" && file !== "" && !/^[a-z][a-z0-9+.-]*:\/\//i.test(file)
+}
+
 // What's playing as a history entry, or null when it isn't a song: a
 // station between songs (its own name, a slogan, an ad), nothing at all.
 // info: { title, artist, album, file, duration, station, isAd, ref }, as the
@@ -30,7 +36,7 @@ function entryFor(source, info) {
   entry.album = trimmed(info.album)
   if (info.duration > 0) entry.duration = Math.round(info.duration)
   if (source === "local") {
-    if (!info.file) return null
+    if (!localFile(info.file)) return null
     entry.file = info.file
   } else {
     if (!info.ref || !info.ref.id) return null
@@ -69,7 +75,7 @@ function parse(text) {
     if (line.trim() === "") return
     try {
       var e = JSON.parse(line)
-      if (e && typeof e.at === "number" && e.title && NAMES[e.source]) out.push(e)
+      if (e && typeof e.at === "number" && e.title && NAMES[e.source] && (e.source !== "local" || localFile(e.file))) out.push(e)
     } catch (err) {}
   })
   return out.sort(function(a, b) { return a.at - b.at })

@@ -4718,6 +4718,47 @@ def apple_network_scenario(host, output, socket_path, failures):
         wait_for(lambda: old not in mpd_files(socket_path), "the old address gone", timeout=5)
         check(current == new and old not in mpd_files(socket_path) and host.state()["source"] == "apple",
               "Play swaps the old entry for the stream's new address, and the old one goes", failures)
+
+        # Apple Music switched off while it plays (Space on its switch in the
+        # settings): the Mac pauses and mpd leaves its stream, as a switch to
+        # local music does, and the stream's address (its secret) is never a
+        # song's title: in the bar, its tooltip, the card or the queue.
+        seen = []
+
+        def look():
+            s = host.state()
+            seen.append(json.dumps([s["bar"]["text"], s["bar"]["tooltip"], s["nowPlaying"], s["rows"]]))
+            return s
+        pauses = len(bridge_requests("/v1/pause"))
+        settings_path = BRIDGE["config"].parent / "settings.json"
+        saved = settings_path.read_text() if settings_path.exists() else None
+        host.call("press", ",")
+        wait_for(lambda: host.state()["settingsOpen"] and host.state()["settingsRows"], "settings open")
+        settings_cursor_to(host, "appleMusic")
+        host.call("press", "Space")
+        try:
+            wait_for(lambda: look()["settingValues"]["appleMusic"] is False and new not in mpd_files(socket_path)
+                     and len(bridge_requests("/v1/pause")) > pauses, "Apple Music off, its stream left", timeout=8)
+        except RuntimeError:
+            pass
+        for _ in range(8):
+            look()
+            host.settle(.25)
+        check(len(bridge_requests("/v1/pause")) > pauses and new not in mpd_files(socket_path) and look()["source"] == "local",
+              "Apple Music switched off while it plays: the Mac pauses, and mpd leaves its stream: "
+              + repr([len(bridge_requests("/v1/pause")) - pauses, new in mpd_files(socket_path), look()["source"]]), failures)
+        shown = next((x for x in seen if secret in x), "")
+        check(shown == "", "the stream's address is never shown as a song's title" + (": " + shown[:200] if shown else ""), failures)
+        host.call("press", "Space")
+        wait_for(lambda: host.state()["settingValues"]["appleMusic"] is True, "Apple Music on again")
+        host.call("press", "Escape")
+        wait_for(lambda: not host.state()["settingsOpen"], "the settings closed")
+        if saved is None: settings_path.unlink(missing_ok=True)
+        else: settings_path.write_text(saved)
+        # Apple Music again, then local music by m, as the rest expects.
+        mpd_client(socket_path, f'addid "{new}"')
+        mpd_client(socket_path, f"play {mpd_files(socket_path).index(new)}")
+        wait_for(lambda: host.state()["source"] == "apple", "Apple Music again")
         to_source(host, "local")
         check(new not in mpd_files(socket_path), "back to local music, the stream goes", failures)
 

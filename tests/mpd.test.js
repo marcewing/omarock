@@ -302,6 +302,15 @@ test("song display falls back to the file name", () => {
   assert.equal(Mpd.songYear({}), "")
 })
 
+test("a stream's address is never a title: its Name, else Stream", () => {
+  const stream = "http://100.64.0.10:8000/omarock-0123456789abcdef0123456789abcdef.ogg"
+  assert.equal(Mpd.songTitle({ file: stream }), "Stream")
+  assert.equal(Mpd.songTitle({ file: stream, name: "omarock" }), "omarock")
+  assert.equal(Mpd.songTitle({ file: stream, title: "Linus And Lucy" }), "Linus And Lucy")
+  assert.equal(Mpd.songTitle({ file: "https://radio.example/kexp.aac#omarock-radio=u1" }), "Stream")
+  assert.equal(Mpd.songTitle({}), "")
+})
+
 test("stored playlists parse, sort by name and by last change", () => {
   const lists = Mpd.parsePlaylists(["playlist: road trip", "Last-Modified: 2026-10-18T20:00:00Z",
     "playlist: Älter", "Last-Modified: 2026-10-01T09:00:00Z", "playlist: Zebra", "Last-Modified: 2026-10-18T21:00:00Z"])

@@ -215,7 +215,12 @@ mpd with mpd's `null` output, or a private PipeWire.
   `tests/docs.test.js` fails on one that would put a token, a key, a login or a
   file's contents (read into an argument with `$(…)`) on a command line. Before
   a release, `tools/capture/argv-survey` logs every program started, everywhere
-  (below).
+  (below). Nor is the stream's address shown, where a screen share or a
+  screenshot would pass it on: a stream with no Title tag is titled by its
+  Name tag, else "Stream", never its file's name (`Mpd.songTitle`); History
+  keeps no stream as a song of yours; and Apple Music switched off while it
+  plays leaves its stream first, as a switch to local music does
+  (`--only apple-network`).
 - **Your account's alone.** Every account on the machine can reach 127.0.0.1,
   so omarock-spotify (8730) and omarock-sxm (8720) look up who owns the other
   end of each connection in the kernel's socket table (`/proc/net/tcp`, `tcp6`:
