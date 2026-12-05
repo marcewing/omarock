@@ -3558,7 +3558,7 @@ Panel {
       return
     }
     if (clearHistory) {
-      history.clear(function() { root.say("History cleared") })
+      history.clear(function(cleared) { root.say(cleared ? "History cleared" : "Couldn't clear the history: try again") })
       root.historyHeard = { key: "", seconds: 0, added: false }
       return
     }

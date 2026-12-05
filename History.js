@@ -9,7 +9,10 @@ var ICONS = { local: "󱍙", apple: "󰀵", spotify: "󰓇", sxm: "󰑱", radio:
 var NAMES = { local: "Your music", apple: "Apple Music", spotify: "Spotify", sxm: "SiriusXM", radio: "Radio" }
 var DAY = 24 * 3600 * 1000
 
-function trimmed(value) { return String(value || "").trim() }
+// Text from outside (a station's name, a title) on one line: its line ends
+// and other control characters made spaces, so a play is one row, here and
+// in tools/omarock-history.
+function trimmed(value) { return String(value || "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ").trim() }
 
 // A file of yours, in mpd's music folder: not a stream's address, which
 // isn't a song of yours (and the Apple Music bridge's has a secret in it).

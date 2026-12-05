@@ -11,7 +11,9 @@
 set -euo pipefail
 # Text from outside (a station's or a playlist's name, a service's error),
 # with anything a terminal would act on taken out: control characters, C1
-# ones, and those that reorder text. Tabs and line ends stay.
+# ones, and those that reorder text. Tabs and line ends stay: each field from
+# outside has had its own made spaces already (safe, below), so the only line
+# ends left are the list's own.
 printable() {
   LC_ALL=C sed -e 's/[\x00-\x08\x0b-\x1f\x7f]//g' -e 's/\xc2[\x80-\x9f]//g' \
     -e 's/\xe2\x80[\x8b-\x8f\xaa-\xae]//g' -e 's/\xe2\x81[\xa6-\xa9]//g'
@@ -23,7 +25,15 @@ while (($#)); do
     --days) [[ ${2:-} =~ ^[0-9]+$ ]] || { echo "omarock-history: --days needs a number" >&2; exit 2; }
       days=$2; shift ;;
     --json) json=true ;;
-    clear) rm -f "$file"; echo "cleared"; exit 0 ;;
+    clear)
+      # As the panel writes it: holding a lock on its folder, so a play being
+      # written lands before this or after it, never with what this took out.
+      if [[ -d ${file%/*} ]]; then
+        exec 9<"${file%/*}"
+        flock -w 10 9 || { echo "omarock-history: History is being written: try again" >&2; exit 1; }
+        rm -f -- "$file"
+      fi
+      echo "cleared"; exit 0 ;;
     *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
   esac
   shift
@@ -37,11 +47,14 @@ entries=$(jq -c -R --argjson since "$since" 'fromjson? | select(type == "object"
 if $json; then
   jq . <<<"$entries"
 else
+  # A play a line: each field from outside with its line ends and other
+  # control characters made spaces, so one play can't print as several.
   jq -r '
+    def safe: tostring | gsub("[\\p{Cc}\\p{Zl}\\p{Zp}]"; " ");
     {local: "Your music", apple: "Apple Music", spotify: "Spotify", sxm: "SiriusXM", radio: "Radio"} as $names
     | reverse[]
-    | [(.at / 1000 | strflocaltime("%a %d %b %H:%M")), ($names[.source] // .source),
-       .title + (if (.artist // "") != "" then " — " + .artist else "" end)
-         + (if .station then " (" + .station + ")" elif (.album // "") != "" then " (" + .album + ")" else "" end)]
+    | [(.at / 1000 | strflocaltime("%a %d %b %H:%M")), ($names[.source // "" | tostring] // (.source // "" | safe)),
+       (.title // "" | safe) + (if (.artist // "") != "" then " — " + (.artist | safe) else "" end)
+         + (if .station then " (" + (.station | safe) + ")" elif (.album // "") != "" then " (" + (.album | safe) + ")" else "" end)]
     | join("  ")' <<<"$entries" | printable
 fi

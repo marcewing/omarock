@@ -80,6 +80,15 @@ test("rows: newest first, a heading on each day, the source's icon", () => {
   assert.equal(History.dayLabel(new Date(2026, 9, 23, 10).getTime(), now), "FRIDAY")
 })
 
+test("text from outside on one line: a station's line ends are spaces", () => {
+  const e = History.entryFor("radio", { title: "Real Song\r\n", artist: "Real\tArtist",
+    station: "Jazz 24\nFri 05 Dec 09:00  Spotify  Fake Song\u2028(Fake" })
+  assert.equal(e.station, "Jazz 24 Fri 05 Dec 09:00  Spotify  Fake Song (Fake")
+  assert.equal(e.title, "Real Song")
+  assert.equal(e.artist, "Real Artist")
+  assert.doesNotMatch(History.line(e), /\\n|\\u2028/)
+})
+
 test("the heading line, and what an empty list says", () => {
   assert.equal(History.info([{}, {}], 7, true).subtitle, "2 songs · the last 7 days")
   assert.equal(History.info([], 1, true).subtitle, "the last day")

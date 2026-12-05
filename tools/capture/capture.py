@@ -311,6 +311,7 @@ def scenarios(host, output, socket_path, command_log, failures):
     paging_scenario(host, output, failures)
     search_covers_scenario(host, failures)
     history_scenario(host, output, socket_path, failures)
+    history_file_scenario(host, socket_path, failures)
     scrolling_scenario(host, output, socket_path, failures)
     favorite_follow_scenario(host, output, failures)
     list_exit_scenario(host, output, failures)
@@ -5620,6 +5621,86 @@ def history_scenario(host, output, socket_path, failures):
     host.call("close")
 
 
+def history_file_scenario(host, socket_path, failures):
+    """History's file is written in one go, holding a lock that Clear holds
+    too (the release review): a read that fails writes nothing, a link at a
+    name it once wrote to (history.jsonl.new) leads nowhere it writes, and a
+    play written while History is cleared never brings back what was
+    cleared. Each part plays a song with a fresh panel: its first play is
+    when an older omarock wrote the file again from what it had read."""
+    home = Path(host.env["HOME"])
+    file = home / ".local/share/omarock/history.jsonl"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    before = {"at": int(time.time() * 1000) - 3600 * 1000, "source": "local", "title": "Before the clear",
+              "artist": "Someone", "album": "Something", "file": "before.mp3"}
+    kept = json.dumps(before) + "\n"
+
+    def fresh():
+        host.call("reload")
+        wait_for(lambda: host.call("ready", quiet=True) == "true", "the widget again")
+        host.call("settings", json.dumps({"historyAfter": 1}))
+        host.call("open")
+        wait_for(lambda: host.state()["opened"], "open")
+        to_source(host, "local")
+
+    def play(title):
+        path = next(line[6:] for line in mpd_query(socket_path, f'find "(title == \\"{title}\\")"') if line.startswith("file: "))
+        added = next(line[4:] for line in mpd_query(socket_path, f'addid "{path}"') if line.startswith("Id: "))
+        mpd_client(socket_path, "playid " + added)
+        wait_for(lambda: host.state()["nowPlaying"].startswith(title), title + " playing")
+
+    staged, victim = file.with_name("history.jsonl.new"), home / "victim-history"
+    try:
+        # A file that can't be read: nothing is written, nor through a link
+        # at the old staging name.
+        fresh()
+        file.unlink(missing_ok=True)
+        file.write_text(kept)
+        file.chmod(0)
+        victim.write_text("keep\n")
+        staged.unlink(missing_ok=True)
+        staged.symlink_to(victim)
+        play("Glasswork")
+        host.settle(4)
+        unreadable = not file.is_symlink() and file.stat().st_mode & 0o777 == 0
+        file.chmod(0o600)
+        check(unreadable and file.read_text() == kept and victim.read_text() == "keep\n",
+              "History's file can't be read: a play writes nothing (the file as it was), and nothing through a link at "
+              + "history.jsonl.new: " + repr((file.is_symlink(), victim.read_text()[:40])), failures)
+        staged.unlink(missing_ok=True)
+        victim.unlink(missing_ok=True)
+
+        # Cleared (tools/omarock-history clear) while a play is being written:
+        # the file is read from a pipe the test holds, so the write waits
+        # until the clear has been asked for.
+        fresh()
+        file.unlink(missing_ok=True)
+        os.mkfifo(file, 0o600)
+        pipe = os.open(file, os.O_RDWR)
+        try:
+            play("Fernweh")
+            host.settle(3)
+            clear = subprocess.Popen([str(ROOT / "tools/omarock-history"), "clear"], stdout=subprocess.DEVNULL,
+                                     env=dict(HOME=str(home), PATH="/usr/bin:/bin", LANG="C.UTF-8"))
+            host.settle(1)
+            waited = clear.poll() is None
+            os.write(pipe, kept.encode())
+        finally:
+            os.close(pipe)
+        clear.wait(timeout=20)
+        host.settle(2)
+        left = file.read_text() if file.is_file() else ""
+        check(clear.returncode == 0 and waited and "Before the clear" not in left,
+              f"a play written as History is cleared: the clear waits for it ({waited}), and what was cleared "
+              f"doesn't come back: {left[:120]!r}", failures)
+    finally:
+        file.unlink(missing_ok=True)
+        staged.unlink(missing_ok=True)
+        victim.unlink(missing_ok=True)
+        host.call("settings", "{}")
+        host.call("close")
+
+
 def hover_scroll_scenario(host, failures):
     """The pointer on a row that the list's edge cuts in half puts the cursor
     there and leaves the list where it is. It used to scroll that row into
@@ -8536,6 +8617,7 @@ def main():
                             elif name == "search-covers": search_covers_scenario(host, failures)
                             elif name == "remote-art": remote_art_scenario(host, output, socket_path, failures)
                             elif name == "history": history_scenario(host, output, socket_path, failures)
+                            elif name == "history-file": history_file_scenario(host, socket_path, failures)
                             elif name == "time-machine": time_machine_scenario(host, output, socket_path, failures)
                             elif name == "favorite-follow": favorite_follow_scenario(host, output, failures)
                             elif name == "list-exit": list_exit_scenario(host, output, failures)
