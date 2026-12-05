@@ -117,7 +117,7 @@ test("local music's Set up shows only while mpd can't be reached; every row is i
   assert.ok(!keys(Settings.shown({ local: { setUp: true } })).includes("localSetUp"))
   const grouped = Settings.groups.flatMap(g => g.keys)
   assert.deepEqual([...grouped].sort(), Settings.schema.map(f => f.key).sort())
-  assert.deepEqual(Object.keys(Settings.pieces).sort(), ["apple", "local", "sound", "spotify", "sxm"])
+  assert.deepEqual(Object.keys(Settings.pieces).sort(), ["apple", "local", "radio", "sound", "spotify", "sxm"])
 })
 
 test("the settings' tabs: omarock's own groups first, then a tab for each piece set up on its own", () => {
@@ -132,4 +132,12 @@ test("the settings' tabs: omarock's own groups first, then a tab for each piece 
     assert.equal(groups[0].title, "")
     assert.equal(groups[0].keys[0], first)
   }
+})
+
+test("the radio's relay: Fix… when it's missing or stopped, Update… when it's out of date, nothing when it's fine", () => {
+  const row = states => Settings.shown(states).find(f => f.key === "radioUpdate")
+  assert.equal(row({ radio: { setUp: true } }), undefined)
+  assert.equal(row({ radio: { setUp: true, attention: "omarock-radio isn't running" } }).button, "Fix…")
+  assert.equal(row({ radio: { setUp: true, update: true } }).button, "Update…")
+  assert.equal(row({ radio: { setUp: false, update: true } }), undefined)
 })

@@ -4458,6 +4458,26 @@ def radio_relay_scenario(host, socket_path, failures):
         mpd_client(socket_path, f"playid {before_state['songid']}")
         wait_for(lambda: mpd_state(socket_path)["state"] == "play", "local music again")
 
+    # omarock-radio stopped (systemd says so): the settings' radio group has
+    # Fix…, which runs ./install radio, and the Radio button a dot.
+    running = BRIDGE["config"].parents[2] / ".fake-systemd" / "omarock-radio"
+    running.unlink()
+    try:
+        host.call("open")
+        wait_for(lambda: host.state()["opened"], "open")
+        host.call("press", ",")
+        wait_for(lambda: "radio" in host.state()["needsYou"], "the radio needs you")
+        s = host.state()
+        check("isn't running" in s["needsYou"]["radio"] and "radioUpdate:action:Fix…" in s["settingKinds"],
+              "omarock-radio stopped: the settings offer Fix…, and the Radio button has a dot: " + s["needsYou"]["radio"], failures)
+    finally:
+        running.touch()
+    host.call("close")
+    host.call("open")
+    host.call("press", ",")
+    wait_for(lambda: "radio" not in host.state()["needsYou"], "the radio fine again")
+    host.call("close")
+
 
 def settings_file_scenario(host, failures):
     """omarock's settings file as people keep it. A link (a dotfiles
@@ -8727,10 +8747,12 @@ def main():
             assert spotify.stdout.readline().strip() == "fake spotify ready"
             env["OMAROCK_SPOTIFY"] = BRIDGE["spotify"] = f"http://127.0.0.1:{int((work / 'spotify.port').read_text())}"
         # As if Spotify and SiriusXM had been set up here (./install spotify,
-        # ./install siriusxm), as tools/omarock-sources finds them, so their
-        # settings show; Apple Music's is the token above.
+        # ./install siriusxm), and omarock-radio with the radio, as
+        # tools/omarock-sources finds them, so their settings show; Apple
+        # Music's is the token above.
         home = Path(env["HOME"])
-        for piece, unit_names in (("spotify", ["omarock-spotify", "omarock-soloist"]), ("sxm", ["omarock-sxm"])):
+        for piece, unit_names in (("spotify", ["omarock-spotify", "omarock-soloist"]), ("sxm", ["omarock-sxm"]),
+                                  ("radio", ["omarock-radio"])):
             (home / ".local/share/omarock" / piece).mkdir(parents=True, exist_ok=True)
             (home / ".local/share/omarock" / piece / "INSTALLED").write_text("harness\n")
             for name in unit_names:

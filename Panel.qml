@@ -319,7 +319,7 @@ Panel {
   // omarock-sources answers, a source switched on counts as set up.
   readonly property var settingStates: {
     var s = root.sourcesState || {}
-    var sp = s.spotify, xm = s.siriusxm, am = s["apple-music"], so = s.sound
+    var sp = s.spotify, xm = s.siriusxm, am = s["apple-music"], so = s.sound, rd = s.radio
     var days = sp ? sp.soloistDays : -1
     // Soloist itself (tools/update-soloist, read without running it): one
     // replaced by hand isn't started until it's checked; a newer one may be
@@ -369,7 +369,19 @@ Panel {
           : apple.health && apple.health.icecast === "exposed" ? "Your own icecast.xml on the Mac has Icecast listening beyond the Mac itself, so the bridge doesn't start it: give each listen-socket a bind-address of 127.0.0.1, or delete icecast.xml and the bridge writes its own"
           : !apple.healthAuthorized ? "The bridge can't use Apple Music yet" : ""
       },
-      sound: { setUp: !!so && so.setUp, update: !!so && so.setUp && !so.upToDate, attention: !so || !so.setUp ? "" : root.soundProblem(so) }
+      sound: { setUp: !!so && so.setUp, update: !!so && so.setUp && !so.upToDate, attention: !so || !so.setUp ? "" : root.soundProblem(so) },
+      // omarock-radio, which mpd plays the stations through: missing, stopped
+      // or out of date, while the radio is switched on.
+      radio: {
+        setUp: root.radioEnabled,
+        update: !!rd && rd.setUp && !rd.upToDate,
+        attention: !root.radioEnabled ? ""
+          : radio.relayKnown && !radio.relayRunning && radio.relayOwner !== ""
+            ? "Another account holds omarock-radio's port (uid " + radio.relayOwner + "), so no station plays: it could have taken it while omarock-radio was down"
+          : rd && !rd.setUp ? "omarock-radio, which mpd plays the stations through, isn't installed, so no station plays"
+          : rd && rd.units && rd.units["omarock-radio"] && !rd.units["omarock-radio"].active
+            ? "omarock-radio, which mpd plays the stations through, isn't running, so no station plays" : ""
+      }
     }
   }
   // Whether any of a source's services runs, or starts with the session, as
@@ -396,7 +408,7 @@ Panel {
   // by the header's source names: the dots on its button and the gear.
   readonly property var needsYou: {
     var st = root.settingStates, out = {}
-    var names = { spotify: "Spotify", sxm: "SiriusXM", apple: "Apple Music", sound: "Sound" }
+    var names = { spotify: "Spotify", sxm: "SiriusXM", apple: "Apple Music", sound: "Sound", radio: "Radio" }
     for (var key in names) {
       var s = st[key]
       if (!s || !s.setUp || !(s.attention || s.update)) continue
@@ -3514,7 +3526,7 @@ Panel {
   // terminal), removing one, Spotify's sign-in.
   readonly property var setupWindows: ({ spotify: "spotify", siriusXM: "siriusxm", appleMusic: "apple-music", sound: "sound" })
   readonly property var setupActions: ({ localSetUp: "local", spotifyUpdate: "spotify", sxmUpdate: "siriusxm",
-    appleUpdate: "apple-music", soundUpdate: "sound" })
+    appleUpdate: "apple-music", soundUpdate: "sound", radioUpdate: "radio" })
   readonly property var removeActions: ({ spotifyRemove: "spotify", sxmRemove: "siriusxm", appleRemove: "apple-music",
     soundRemove: "sound" })
   function settingAction(key) {

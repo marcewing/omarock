@@ -40,14 +40,16 @@ installs() {  # DIR: its files that get installed
     spotify) echo omarock-spotify.py soloist_ws.py spotify_web.py spotify_mpris.py omarock-soloist-shim.c omarock-soloist.service omarock-spotify.service ;;
     sxm) echo omarock-sxm.py omarock-sxm.service requirements.txt ;;
     audio) echo omarock-bus.conf omarock-guard.py omarock-players.conf omarock-bus.service omarock-guard.service ;;
+    radio) echo omarock-radio.py omarock-radio.service tools/omarock-art ;;
   esac
 }
-up_to_date() {  # DIR (spotify, sxm, audio)
+up_to_date() {  # DIR (spotify, sxm, audio, radio)
   local c f paths=()
   c=$(cat "$share/$1/INSTALLED" 2>/dev/null) || return 1
   # Not a clone (or that commit unknown to it): nothing to compare with.
   git -C "$repo" rev-parse -q --verify "$c^{commit}" >/dev/null 2>&1 || return 0
-  for f in $(installs "$1"); do paths+=("$1/$f"); done
+  # A file elsewhere in the clone (the radio's omarock-art) is named by its path.
+  for f in $(installs "$1"); do [[ $f == */* ]] && paths+=("$f") || paths+=("$1/$f"); done
   git -C "$repo" diff --quiet "$c" HEAD -- "${paths[@]}" 2>/dev/null
 }
 enabled() { systemctl --user is-enabled --quiet "$1" 2>/dev/null; }
@@ -134,6 +136,8 @@ case ${1:-} in
       --argjson spotifyUnits "$(units omarock-soloist omarock-spotify)" --argjson sxmUnits "$(units omarock-sxm)" \
       --argjson soundUnits "$(units omarock-bus omarock-guard)" \
       --argjson mpdIntoBus "$(bool mpd_into_bus)" --argjson pinned "$(bool pinned)" \
+      --argjson radio "$(bool test -f "$units/omarock-radio.service")" --argjson radioCurrent "$(bool up_to_date radio)" \
+      --argjson radioUnits "$(units omarock-radio)" \
       'input as $flow | input as $soloist | {
         local: { setUp: $mpd },
         spotify: { setUp: $spotify, upToDate: $spotifyCurrent, running: $spotifyOn, units: $spotifyUnits,
@@ -141,6 +145,7 @@ case ${1:-} in
         siriusxm: { setUp: $sxm, upToDate: $sxmCurrent, running: $sxmOn, units: $sxmUnits },
         "apple-music": { setUp: $apple },
         sound: { setUp: $bus, upToDate: $busCurrent, output: $output, units: $soundUnits, mpd: $mpdIntoBus, pinned: $pinned },
+        radio: { setUp: $radio, upToDate: $radioCurrent, units: $radioUnits },
         flow: $flow }'
     ;;
   stop)

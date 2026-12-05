@@ -10,8 +10,9 @@ test("each piece set up from the settings has a setup window", () => {
     assert.ok(Setup.pages[piece].steps.length > 0)
   }
   assert.equal(Setup.title("sound"), "Set up omarock's sound output")
-  // Every piece the settings set up, and nothing else.
-  assert.deepEqual(Object.keys(Setup.pages).sort(), Object.values(Settings.pieces).filter(p => p).sort())
+  // Every piece the settings set up, and nothing else. The radio's relay has
+  // no window: its Fix… and Update… run ./install radio as they are.
+  assert.deepEqual(Object.keys(Setup.pages).sort(), Object.values(Settings.pieces).filter(p => p && p !== "radio").sort())
 })
 
 test("every account a window saves is one omarock-account takes", () => {

@@ -55,6 +55,9 @@ var schema = [
     description: "Where mpd finds your music. Changing it restarts mpd (after asking) and reads the new folder." },
   { key: "radio", type: "boolean", label: "Internet radio", defaultValue: true,
     description: "Stations from Radio Browser, played by mpd. Nothing to set up." },
+  // omarock-radio, which mpd plays the stations through (radio/README.md).
+  { key: "radioUpdate", type: "action", source: "radio", name: "the radio", when: "fix",
+    updateDescription: "omarock was updated, and omarock-radio, which mpd plays the stations through, has changes to install. Update does it, in a terminal: a station playing stops for a moment." },
   { key: "radioArea", type: "string", label: "Your area", defaultValue: "",
     description: "For the radio's local stations: your city, or your state, region or country, such as Portland, Maine or Manchester, UK. Stations within 80 km (50 miles) come first, from the states and countries next door too. Found on this machine, from GeoNames' places." },
   { key: "lookup", type: "enum", label: "Look up songs in", options: ["Apple Music", "Spotify"],
@@ -133,7 +136,7 @@ var schema = [
 var tabs = ["omarock", "Apple Music", "SiriusXM", "Spotify", "Sound"]
 
 var groups = [
-  { tab: "omarock", title: "YOUR MUSIC AND THE RADIO", keys: ["localSetUp", "musicFolder", "radio", "radioArea", "lookup"] },
+  { tab: "omarock", title: "YOUR MUSIC AND THE RADIO", keys: ["localSetUp", "musicFolder", "radio", "radioUpdate", "radioArea", "lookup"] },
   { tab: "omarock", title: "HISTORY", keys: ["history", "historyDays", "historyClear"] },
   { tab: "omarock", title: "TIME MACHINE", keys: ["timeMachine"] },
   { tab: "omarock", title: "THE PANEL AND THE BAR", keys: ["topSongs", "closeOnLeave", "maxLabelWidth", "scrollBarSong"] },
@@ -144,7 +147,7 @@ var groups = [
 ]
 
 // The piece ./install sets up for a row's source, and back.
-var pieces = { local: "", spotify: "spotify", sxm: "siriusxm", apple: "apple-music", sound: "sound" }
+var pieces = { local: "", spotify: "spotify", sxm: "siriusxm", apple: "apple-music", sound: "sound", radio: "radio" }
 
 // The settings kept in settings.json (not accounts, actions or the folder).
 // A source's switch is one; the sound output's row has none.

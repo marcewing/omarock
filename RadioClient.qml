@@ -95,7 +95,8 @@ Item {
         : "omarock-radio, which plays the stations, isn't running: Fix… in the settings' omarock tab sets it up")
     })
   }
-  function lookAtRelay() { relayListener.verify(null) }
+  // Once the change has settled (relayKnown reads the look's state).
+  function lookAtRelay() { Qt.callLater(function() { if (root && relayListener) relayListener.verify(null) }) }
   onRelayPortChanged: root.lookAtRelay()
 
   // mpd playing a station, however it started (a media key, repeat-one
