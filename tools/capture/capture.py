@@ -4513,6 +4513,20 @@ def settings_file_scenario(host, failures):
         check(said and host.state()["notice"].endswith(", in a folder that isn't there") and path.is_symlink()
               and os.readlink(path) == str(gone) and not gone.parent.exists(),
               "a link into a folder that isn't there: left as it is, and why: " + repr(host.state()["notice"]), failures)
+        # A source switched off that couldn't be saved: its services are left
+        # as they are, and its switch shows what the file says (on).
+        systemctl_log = home / "systemctl.log"
+        calls = systemctl_log.read_text() if systemctl_log.exists() else ""
+        host.call("say", "")
+        settings_cursor_to(host, "spotify")
+        host.call("press", "Space")
+        waited(lambda: host.state()["notice"].startswith("Couldn't save the settings"), "the switch not saved", timeout=5)
+        host.settle(1.5)
+        stopped = (systemctl_log.read_text() if systemctl_log.exists() else "")[len(calls):]
+        check("disable" not in stopped and host.state()["settingValues"]["spotify"] is True,
+              "a switch that couldn't be saved: its services left alone, the switch on again: "
+              + repr((stopped.strip(), host.state()["settingValues"]["spotify"])), failures)
+        for name in ("omarock-spotify", "omarock-soloist"): (home / ".fake-systemd" / name).touch()
 
         # Not JSON (an edit by hand gone wrong): read as no settings, never
         # written over, and said so.
@@ -4553,7 +4567,48 @@ def settings_file_scenario(host, failures):
         host.call("press", "Space")
         check(waited(lambda: (read(path) or {}).get("closeOnLeave") is False and (read(path) or {}).get("theirs") == 1,
                      "saved again", timeout=5), "fixed: a setting saved again, the rest kept", failures)
+
+        # Changed by something else as a setting is saved (./install in a
+        # terminal, an editor): the setting goes into the file as it is then,
+        # and the other change stays.
+        hold, held = home / ".argv-hold", home / ".argv-held"
+        held.unlink(missing_ok=True)
+        hold.write_text("settings.json\n")
+        flipped = not (read(path) or {}).get("closeOnLeave")
+        try:
+            host.call("press", "Space")
+            wait_for(held.exists, "the save on its way")
+            path.write_text(json.dumps(dict(read(path) or {}, installer=2)) + "\n")
+        finally:
+            hold.unlink(missing_ok=True)
+            held.unlink(missing_ok=True)
+        both = waited(lambda: (read(path) or {}).get("closeOnLeave") is flipped and (read(path) or {}).get("installer") == 2,
+                      "both changes in the file", timeout=5)
+        check(both, "a setting saved as something else changes the file: both changes kept: " + repr(read(path)), failures)
+
+        # Its access as it was: the file's ACL (another account let read it,
+        # its group kept out), and never its folder's default ACL instead.
+        path.unlink()
+        target.write_text(json.dumps({"theirs": 1, "closeOnLeave": False}) + "\n")
+        path.symlink_to(target)
+        subprocess.run(["setfacl", "-m", "u:nobody:r,g::-,m::r", "--", str(target)], check=True)
+        acl = subprocess.run(["getfacl", "-cn", "--", str(target)], capture_output=True, text=True).stdout
+        reopen_settings()
+        wait_for(lambda: host.state()["settingValues"]["closeOnLeave"] is False, "the setting read")
+        host.call("press", "Space")
+        waited(lambda: (read(target) or {}).get("closeOnLeave") is True, "saved", timeout=5)
+        now = subprocess.run(["getfacl", "-cn", "--", str(target)], capture_output=True, text=True).stdout
+        check(now == acl and (read(target) or {}).get("theirs") == 1, "a setting saved: the file's ACL kept: " + repr(now), failures)
+        subprocess.run(["setfacl", "-b", "--", str(target)], check=True)
+        target.chmod(0o640)
+        subprocess.run(["setfacl", "-d", "-m", "u:nobody:r", "--", str(dots)], check=True)
+        host.call("press", "Space")
+        waited(lambda: (read(target) or {}).get("closeOnLeave") is False, "saved", timeout=5)
+        now = subprocess.run(["getfacl", "-cn", "--", str(target)], capture_output=True, text=True).stdout
+        check("user:" not in now.replace("user::", "") and target.stat().st_mode & 0o777 == 0o640,
+              "a file with no ACL, in a folder with a default one: none given it: " + repr(now), failures)
     finally:
+        subprocess.run(["setfacl", "-b", "-k", "--", str(dots)], capture_output=True)
         host.call("close")
         if path.is_symlink() or path.exists(): path.unlink()
         if saved is not None: path.write_bytes(saved)

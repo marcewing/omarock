@@ -6,4 +6,16 @@
 if [ -f "$HOME/argv.log" ]; then
   for a in "$0" "$@"; do printf '%s\n' "$a"; done >>"$HOME/argv.log"
 fi
+# While $HOME/.argv-hold exists, a command line with its first line in it
+# waits (up to 20 s) until it's gone, having made $HOME/.argv-held: a
+# scenario can change things just before that command runs.
+if [ -f "$HOME/.argv-hold" ]; then
+  hold=$(head -n 1 "$HOME/.argv-hold")
+  case "$*" in
+    *"$hold"*)
+      : >"$HOME/.argv-held"
+      i=0
+      while [ -f "$HOME/.argv-hold" ] && [ "$i" -lt 200 ]; do sleep .1; i=$((i + 1)); done ;;
+  esac
+fi
 exec "/usr/bin/${0##*/}" "$@"

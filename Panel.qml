@@ -3343,12 +3343,16 @@ Panel {
     keyCatcher.forceActiveFocus()
   }
 
-  // Saving a setting writes omarock's settings file, all of it, one write at
-  // a time; it takes effect at once, as the panel already has it. Not while
-  // the file has something in it that isn't settings (settingsProblem): the
-  // settings written would replace all of it. Then nothing changes, and the
-  // panel says why; false.
-  property bool settingsUnsaved: false
+  // Saving a setting puts it into omarock's settings file as the file is
+  // then (settingsWrite), one write at a time; it takes effect at once, as
+  // the panel already has it. Not while the file has something in it that
+  // isn't settings (settingsProblem). Then nothing changes, and the panel
+  // says why; false. A source's switch changes its services once it's
+  // saved; a save that fails puts the settings back as the file has them.
+  // Changes not written yet (settingsPending), and being written
+  // (settingsSending), stay through the file's reads meanwhile.
+  property var settingsPending: ({})
+  property var settingsSending: ({})
   function saveSetting(key, value) {
     if (root.settingsProblem !== "") {
       root.say(root.settingsProblem)
@@ -3358,18 +3362,13 @@ Panel {
     // first, as a switch to local music does, while the panel still knows
     // the stream for Apple Music's.
     if (key === "appleMusic" && value !== true && root.mpdOnApple) root.switchToLocal(false)
-    root.fileSettings = Settings.withValue(root.fileSettings, key, value)
+    var changes = {}
+    changes[key] = value
     // Time Machine switched off forgets its year: on again, it starts off.
-    if (key === "timeMachine" && value !== true) root.fileSettings = Settings.withValue(root.fileSettings, "timeMachineYear", 0)
-    root.settingsUnsaved = true
+    if (key === "timeMachine" && value !== true) changes.timeMachineYear = 0
+    root.settingsPending = Object.assign({}, root.settingsPending, changes)
+    root.fileSettings = Object.assign({}, root.fileSettings, changes)
     root.writeSettings()
-    // A source switched off stops its services (keeping its accounts and
-    // keys); switched on, they start again.
-    var piece = root.switchPieces[key]
-    if (piece) {
-      sourceSwitcher.queue = sourceSwitcher.queue.concat([[root.sourcesTool, value === true ? "start" : "stop", piece]])
-      root.switchSources()
-    }
     return true
   }
   readonly property var switchPieces: ({ spotify: "spotify", siriusXM: "siriusxm", appleMusic: "apple-music" })
@@ -3423,17 +3422,21 @@ Panel {
     if (root.appleConfigured) apple.checkHealth()
   }
   function writeSettings() {
-    if (!root.settingsUnsaved || settingWriter.running) return
-    root.settingsUnsaved = false
-    settingWriter.feed(["sh", "-c", root.settingsWrite, "sh", root.configDir], JSON.stringify(root.fileSettings, null, 2) + "\n")
+    if (settingWriter.running || Object.keys(root.settingsPending).length === 0) return
+    root.settingsSending = root.settingsPending
+    root.settingsPending = {}
+    settingWriter.feed(["sh", "-c", root.settingsWrite, "sh", root.configDir], JSON.stringify(root.settingsSending) + "\n")
   }
-  // How the settings file is written. A settings.json that's a link (a
-  // dotfiles manager's: stow, chezmoi) is written through, to the file it
-  // points to, and stays a link: the new file is made beside that one,
-  // with its mode, then put in its place. A link into a folder that isn't
-  // there is left alone, and says so. And a file that isn't settings (text
-  // that isn't JSON) isn't written over, even one that went wrong since the
-  // panel last read it.
+  // How the settings file is written: the changes (stdin) put into the file
+  // as it is now, holding a lock on omarock's folder that ./install takes
+  // too, and only if the file still holds what was read, else read again. A
+  // settings.json that's a link (a dotfiles manager's: stow, chezmoi) is
+  // written through, to the file it points to, and stays a link: the new
+  // file is made beside that one, with its group and access (its mode, and
+  // its ACL if it has one, never its folder's default ACL instead), then put
+  // in its place. A link into a folder that isn't there is left alone, and
+  // says so. And a file that isn't settings (text that isn't JSON) isn't
+  // written over, even one that went wrong since the panel last read it.
   readonly property string settingsWrite: [
     'umask 077',
     'f="$1/settings.json"',
@@ -3441,15 +3444,27 @@ Panel {
     'if ! t=$(readlink -f -- "$f") || [ ! -d "$(dirname -- "$t")" ]; then',
     '  echo "settings.json links to $(readlink -- "$f"), in a folder that isn\'t there" >&2; exit 3',
     'fi',
-    'if [ -e "$t" ] && { [ ! -f "$t" ] || [ ! -r "$t" ]; }; then',
-    '  echo "' + root.settingsUnreadableText + '" >&2; exit 3',
-    'fi',
-    'if grep -q \'[^[:space:]]\' "$t" 2>/dev/null && ! jq -e \'type == "object"\' "$t" >/dev/null 2>&1; then',
-    '  echo "' + root.settingsInvalidText + '" >&2; exit 3',
-    'fi',
-    'tmp=$(mktemp -- "$t.XXXXXX") || exit 1',
-    'if cat >"$tmp" && { [ ! -e "$t" ] || chmod --reference="$t" -- "$tmp"; } && mv -T -- "$tmp" "$t"; then exit 0; fi',
-    'rm -f -- "$tmp"; exit 1'
+    'exec 9<"$1" && flock -w 10 9 || { echo "something else is writing it: try again" >&2; exit 1; }',
+    'changes=$(cat) && tmp= || exit 1',
+    'trap \'[ -z "$tmp" ] || rm -f -- "$tmp"; exit 1\' HUP INT TERM',
+    'for try in 1 2 3; do',
+    '  if [ -e "$t" ] && { [ ! -f "$t" ] || [ ! -r "$t" ]; }; then',
+    '    echo "' + root.settingsUnreadableText + '" >&2; exit 3',
+    '  fi',
+    '  was=$([ ! -e "$t" ] || sha256sum <"$t") && tmp=$(mktemp -- "$t.XXXXXX") || exit 1',
+    '  if [ -e "$t" ] && ! { chgrp --reference="$t" -- "$tmp" && getfacl -cnpE -- "$t" | setfacl --set-file=- -- "$tmp"; }; then',
+    '    rm -f -- "$tmp"; echo "the new copy couldn\'t be given its group and access" >&2; exit 1',
+    '  fi',
+    '  if grep -q \'[^[:space:]]\' "$t" 2>/dev/null; then',
+    '    printf \'%s\' "$changes" | jq --slurpfile f "$t" \'if ($f | length) == 1 and ($f[0] | type) == "object" then $f[0] + . else error end\' >"$tmp" 2>/dev/null \\',
+    '      || { rm -f -- "$tmp"; echo "' + root.settingsInvalidText + '" >&2; exit 3; }',
+    '  else',
+    '    printf \'%s\' "$changes" | jq . >"$tmp" || { rm -f -- "$tmp"; exit 1; }',
+    '  fi',
+    '  if [ "$([ ! -e "$t" ] || sha256sum <"$t")" = "$was" ] && mv -T -- "$tmp" "$t"; then exit 0; fi',
+    '  rm -f -- "$tmp"; tmp=',
+    'done',
+    'echo "it changed each time it was read: try again" >&2; exit 1'
   ].join("\n")
 
   // An account, a key or the music folder (tools/omarock-account): the value
@@ -3915,23 +3930,36 @@ Panel {
     onLoaded: {
       var content = settingsFile.text()
       root.settingsProblem = Settings.unreadable(content) ? root.settingsInvalidText : ""
-      root.fileSettings = Settings.parse(content)
+      root.fileSettings = Object.assign(Settings.parse(content), root.settingsSending, root.settingsPending)
     }
     onLoadFailed: function(error) {
       root.settingsProblem = error === FileViewError.FileNotFound ? "" : root.settingsUnreadableText
-      root.fileSettings = {}
+      root.fileSettings = Object.assign({}, root.settingsSending, root.settingsPending)
     }
     onFileChanged: reload()
   }
   onSettingsProblemChanged: if (root.settingsProblem !== "") root.say(root.settingsProblem)
 
-  // Writes the settings file (writeSettings), and says why if it couldn't.
+  // Writes the settings file (writeSettings), and says why if it couldn't:
+  // then the settings are read again, as the file has them. Saved, a source
+  // switched off stops its services (keeping its accounts and keys), and
+  // switched on, they start again.
   StdinProcess {
     id: settingWriter
     stderr: StdioCollector { id: settingWriterErrors; waitForEnd: true }
     onExited: function(exitCode) {
-      if (exitCode !== 0)
+      var sent = root.settingsSending
+      root.settingsSending = {}
+      if (exitCode !== 0) {
         root.say("Couldn't save the settings: " + (String(settingWriterErrors.text || "").trim().split("\n")[0] || "no reason given"))
+        settingsFile.reload()
+      } else {
+        for (var key in sent) {
+          var piece = root.switchPieces[key]
+          if (piece) sourceSwitcher.queue = sourceSwitcher.queue.concat([[root.sourcesTool, sent[key] === true ? "start" : "stop", piece]])
+        }
+        root.switchSources()
+      }
       Qt.callLater(root.writeSettings)
     }
   }

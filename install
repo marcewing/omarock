@@ -1817,7 +1817,13 @@ step_apple() {
 # machine can read: your area, say.
 json_string() { jq -cRn input; }  # stdin's line, as a JSON string
 
-set_setting() {  # KEY JSON: one of omarock's settings, into its settings file
+# The panel writes the settings file too: one writer at a time, each holding
+# a lock on omarock's folder from its read to its write.
+with_settings_lock() { if [[ -d $config ]]; then { flock -w 10 8 && "$@"; } 8<"$config"; else "$@"; fi; }
+set_setting() { with_settings_lock set_setting_now "$@"; }
+unset_setting() { with_settings_lock unset_setting_now "$@"; }
+
+set_setting_now() {  # KEY JSON: one of omarock's settings, into its settings file
   local now
   now=$(setting "$1" "")
   [[ $now == "$(jq -r 'if type == "string" then . else tostring end' <<<"$2")" ]] && return 0
@@ -1826,7 +1832,7 @@ set_setting() {  # KEY JSON: one of omarock's settings, into its settings file
   printed
 }
 
-unset_setting() {  # KEY...: out of omarock's settings file, back to their defaults
+unset_setting_now() {  # KEY...: out of omarock's settings file, back to their defaults
   local file=$config/settings.json k
   [[ -f $file ]] || return 0
   settings_unreadable "$file" && return 1

@@ -267,6 +267,14 @@ mpd with mpd's `null` output, or a private PipeWire.
     file is left as it is. A file whose group or ACL a copy can't be given, or
     that isn't yours, isn't rewritten. Keys, tokens and logins never go
     through a link (`write_private` refuses one).
+  - The panel saves a setting by putting only what changed into
+    settings.json as the file is then (`Panel.settingsWrite`), holding a
+    lock on `~/.config/omarock` that `./install`'s settings writes take too,
+    so neither loses the other's change, nor one made by hand meanwhile: a
+    file that changed between the read and the move is read again. Its new
+    copy gets the old one's group and access, an ACL included, and never its
+    folder's default ACL instead. A source's switch starts or stops its
+    services only once it's saved.
   - A settings.json or siriusxm.json that doesn't parse (a hand edit) isn't
     written over, which would lose the rest of it: the panel and the tools say
     so instead.
