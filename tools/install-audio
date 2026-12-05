@@ -64,7 +64,7 @@ if grep -q "@OUTPUT@" "$dest/omarock-bus.conf.new" || ! grep -q "target.object =
   exit 1
 fi
 mv "$dest/omarock-bus.conf.new" "$dest/omarock-bus.conf"
-show omarock-guard.py > "$dest/omarock-guard.py.new" && chmod 755 "$dest/omarock-guard.py.new" && mv "$dest/omarock-guard.py.new" "$dest/omarock-guard.py"
+show omarock-guard.py > "$dest/omarock-guard.py.new" && chmod 700 "$dest/omarock-guard.py.new" && mv "$dest/omarock-guard.py.new" "$dest/omarock-guard.py"
 show omarock-players.conf > "$client/50-omarock-players.conf.new" && mv "$client/50-omarock-players.conf.new" "$client/50-omarock-players.conf"
 show omarock-bus.service > "$units/omarock-bus.service"
 show omarock-guard.service > "$units/omarock-guard.service"
