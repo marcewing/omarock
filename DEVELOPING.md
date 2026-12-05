@@ -415,7 +415,10 @@ mpd with mpd's `null` output, or a private PipeWire.
   plays the station it was playing as it starts, before any panel has
   looked at the port. What's left: a station queued before the relay that
   mpd plays as the panel moves the rest connects to it straight once more,
-  until the panel tunes it again. `radio/test_relay.py` runs it against stand-in stations;
+  until the panel tunes it again; and another account holding 8740 before the
+  relay starts at login (the relay can't listen, and tries again) is played
+  from until a panel loads and looks, a few seconds, as with omarock-sxm's
+  port. `radio/test_relay.py` runs it against stand-in stations;
   `--only radio-relay` and the listeners scenario check the panel. The
   harness runs the real one on a scratch port (`radioRelay`, file only).
 - **The bridge's token, for its bridge alone.** Any machine on the network
