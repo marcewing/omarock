@@ -296,6 +296,11 @@ mpd with mpd's `null` output, or a private PipeWire.
     thing (mpd-mpris's command line), the one systemd reads last, by name,
     wins: `./install` names a file of yours omarock's takes the place of, and
     writes nothing when one of yours is read after it.
+  - `./install --uninstall` takes omarock's mpd drop-ins out with
+    `tools/omarock-files remove`: each is moved aside to a name no one can
+    know ahead, and deleted only if what was moved is still omarock's (its
+    first line `# omarock:`); one of yours put in its place since it was
+    listed goes back.
   - Making files yours alone is a walk that never follows a link (`chmod -R`
     follows one named to it), and changes only folders, and files with no
     other link, that are yours: a file with another name elsewhere (a hard

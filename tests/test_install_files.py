@@ -537,6 +537,24 @@ def private_walk(tmp):
           r.stdout + r.stderr)
 
 
+def dropins_removed(tmp):
+    """M10: --uninstall's drop-ins are deleted only if they're still omarock's
+    when they go: one of yours put in a listed one's place stays."""
+    import subprocess
+    folder = Path(tmp) / "dropins"
+    folder.mkdir()
+    ours, mine, link = folder / "restart.conf", folder / "private.conf", folder / "no-proxy.conf"
+    ours.write_text("# omarock: test\n[Service]\n")
+    mine.write_text("[Service]\nUMask=0022\n")
+    link.symlink_to(ours)
+    tool = Path(__file__).resolve().parent.parent / "tools/omarock-files"
+    r = subprocess.run([str(tool), "remove", str(ours), str(mine), str(link), str(folder / "gone.conf")],
+                       capture_output=True, text=True, timeout=30)
+    check("omarock-files remove: omarock's drop-in goes; a file of yours, or a link, stays as it was",
+          not ours.exists() and mine.read_text() == "[Service]\nUMask=0022\n" and link.is_symlink()
+          and sorted(p.name for p in folder.iterdir()) == ["no-proxy.conf", "private.conf"], r.stderr)
+
+
 def commands(h):
     """What systemctl was asked to do, beyond being asked what's there."""
     return [l for l in h.log("systemctl.log").splitlines() if not re.match(r"(--user )?(show|is-active|is-enabled)", l)]
@@ -818,6 +836,7 @@ def main():
         exchanged(tmp, shim)
         no_new(tmp)
         private_walk(tmp)
+        dropins_removed(tmp)
         mpd_done(tmp)
         mpd_folder(tmp)
         mpd_proxy(tmp)

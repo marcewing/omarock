@@ -13,6 +13,10 @@
                                an earlier one of omarock's (its first line
                                "# omarock:"), never of anything else: a link, a
                                file of yours.
+  omarock-files remove FILE…   each FILE, a drop-in of omarock's, deleted: moved
+                               aside first, and deleted only if what was moved
+                               is omarock's (else put back). One of yours put
+                               there after it was listed stays.
   omarock-files private PATH…  what's open to other accounts in each PATH (a
                                folder, all that's in it) becomes yours alone
                                (go=): folders, and files with no other link,
@@ -275,6 +279,45 @@ def dropin(path, data):
         os.close(dfd)
 
 
+def remove(path):
+    """path, a drop-in of omarock's, taken out: moved aside to a name no one
+    can know ahead, then looked at there, where nothing else can put a file
+    in its place; deleted if it's omarock's, else put back."""
+    folder, base = os.path.split(os.path.abspath(path))
+    dfd = open_dir(folder, path)
+    try:
+        for _ in range(20):
+            aside = "%s.%s" % (base, secrets.token_hex(6))
+            try:
+                rename2(dfd, base, aside, RENAME_NOREPLACE)
+                break
+            except FileExistsError:
+                continue
+            except FileNotFoundError:
+                return
+        else:
+            raise Refused("%s: no name was free to move it aside: left as it is" % path)
+        try:
+            fd = open_at(dfd, aside)
+            try:
+                ours = omarocks(fd)
+            finally:
+                os.close(fd)
+        except OSError:
+            ours = False
+        if ours:
+            os.unlink(aside, dir_fd=dfd)
+            return
+        try:
+            rename2(dfd, aside, base, RENAME_NOREPLACE)
+        except OSError:
+            raise Refused("%s isn't omarock's, and something took its name meanwhile: it's kept as %s"
+                          % (path, os.path.join(folder, aside)), 4)
+        raise Refused("%s isn't omarock's: left as it is" % path)
+    finally:
+        os.close(dfd)
+
+
 def loose(st, me):
     """Open to other accounts, and omarock's to close: a folder, or a file with
     no other link (another link is another name for it, maybe outside
@@ -346,11 +389,23 @@ def private(paths, change):
 
 
 def main():
-    if len(sys.argv) < 2 or sys.argv[1] not in ("replace", "create", "dropin", "private", "open") \
+    if len(sys.argv) < 2 or sys.argv[1] not in ("replace", "create", "dropin", "remove", "private", "open") \
             or (sys.argv[1] in ("replace", "create", "dropin") and len(sys.argv) != 3):
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2
     what, args = sys.argv[1], sys.argv[2:]
+    if what == "remove":
+        code = 0
+        for path in args:
+            try:
+                remove(path)
+            except Refused as e:
+                print(e, file=sys.stderr)
+                code = max(code, e.code)
+            except OSError as e:
+                print("%s: %s: left as it is" % (path, e.strerror or e), file=sys.stderr)
+                code = max(code, 1)
+        return code
     if what in ("private", "open"):
         for path in private(args, what == "private"):
             if what == "open":

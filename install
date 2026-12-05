@@ -2373,7 +2373,9 @@ un_mpd() {
     backup "$conf"
     mpd_socket_undo "$conf" edit | replace_file "$conf" && ok "wrote $conf"
   fi
-  ((${#dropins[@]} == 0)) || run rm -f "${dropins[@]}"
+  # Each moved aside, and deleted only if it's still omarock's: one of yours
+  # put there since it was listed stays.
+  ((${#dropins[@]} == 0)) || run "$repo/tools/omarock-files" remove "${dropins[@]}"
   rmdir "$units/mpd.service.d" "$units/mpd-mpris.service.d" "$(dirname "$envd")" 2>/dev/null
   [[ " ${dropins[*]} " == *" $envd "* ]] && run systemctl --user unset-environment MPD_HOST
   run systemctl --user daemon-reload
