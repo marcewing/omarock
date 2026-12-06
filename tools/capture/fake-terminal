@@ -36,11 +36,13 @@ switch() {  # KEY true|false: the source's switch, as ./install sets it
   result=$(cat "$HOME/.fake-flow-result" 2>/dev/null || echo done)
   if [[ $result != done ]]; then record "$result" 1; exit; fi
   mkdir -p "$config" "$share" "$units" "$HOME/.fake-systemd"
+  # A unit as omarock's installers write them (omarock-files loaded starts only those).
+  unit() { local u; for u; do printf '# %s: the harness'"'"'s stand-in, omarock'"'"'s\n' "$u" >"$units/$u.service"; done; }
   case $action:$piece in
     setup:spotify)
       mkdir -p "$share/spotify" && echo harness >"$share/spotify/INSTALLED"
-      touch "$units/omarock-spotify.service" "$units/omarock-soloist.service" \
-        "$HOME/.fake-systemd/omarock-spotify" "$HOME/.fake-systemd/omarock-soloist"
+      unit omarock-spotify omarock-soloist
+      touch "$HOME/.fake-systemd/omarock-spotify" "$HOME/.fake-systemd/omarock-soloist"
       switch spotify true ;;
     remove:spotify)
       rm -rf "$share/spotify" "$units/omarock-spotify.service" "$units/omarock-soloist.service" \
@@ -48,7 +50,8 @@ switch() {  # KEY true|false: the source's switch, as ./install sets it
       switch spotify false ;;
     setup:siriusxm)
       mkdir -p "$share/sxm" && echo harness >"$share/sxm/INSTALLED"
-      touch "$units/omarock-sxm.service" "$HOME/.fake-systemd/omarock-sxm"
+      unit omarock-sxm
+      touch "$HOME/.fake-systemd/omarock-sxm"
       switch siriusXM true ;;
     remove:siriusxm)
       rm -rf "$share/sxm" "$units/omarock-sxm.service" "$HOME/.fake-systemd/omarock-sxm" "$config/siriusxm.json"

@@ -390,6 +390,11 @@ check() {
   [[ -f $dest/soloist ]] || { wrong "there's no Soloist installed: download it from $page"; return 1; }
   [[ -f $shim ]] || { wrong "omarock's shim isn't installed: run tools/install-spotify first"; return 1; }
   network || { wrong "no network: Soloist starts only with one, so it can't be checked now; try again when you're online"; return 1; }
+  # What systemd loaded as omarock-soloist is omarock's unit as installed: not
+  # one of the same name read first, nor changed by a drop-in.
+  why=$("$(dirname "$0")/omarock-files" loaded "$HOME/.config/systemd/user/omarock-soloist.service" 2>&1) \
+    || { wrong "$why"; return 1; }
+  why=""
   systemctl --user is-enabled --quiet omarock-soloist 2>/dev/null || on=false
   say "Checking Soloist with omarock's shim (up to 30 s)…"
   if try_it; then
@@ -469,10 +474,10 @@ install_build() {
     return 0
   fi
   chmod 700 "$work/soloist"
-  mv "$work/soloist" "$dest/soloist"
+  mv -T -- "$work/soloist" "$dest/soloist"
   local f
   for f in CHANGELOG.md THIRD_PARTY_LICENSES.txt; do
-    [[ -f $work/$f ]] && mv "$work/$f" "$dest/$f"
+    [[ -f $work/$f ]] && mv -T -- "$work/$f" "$dest/$f"
   done
   good "Installed Soloist from $(name_of "$archive")$(built_on "$dest/soloist")"
   check

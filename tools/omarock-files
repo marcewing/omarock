@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""omarock-files: how ./install and omarock-account change your files.
+"""omarock-files: how ./install, omarock-account and the installers change your files.
 
   omarock-files replace FILE   stdin: what FILE held when it was read, a NUL,
                                then what it's to hold. FILE, or the file its
@@ -13,6 +13,20 @@
                                an earlier one of omarock's (its first line
                                "# omarock:"), never of anything else: a link, a
                                file of yours.
+  omarock-files unit FILE      stdin: a unit (or other config) of omarock's
+                               (600), in place of an earlier one of omarock's:
+                               a file of yours with no other link, whose first
+                               line is a comment naming omarock, as each one
+                               omarock installs has; never a link, nor one of
+                               yours with the same name.
+  omarock-files own FILE [MODE]  stdin: a file of omarock's (600, or MODE) in a
+                               folder of omarock's alone (yours, 700), in place
+                               of a file of yours with no other link; never a
+                               link or anything else.
+  omarock-files loaded UNIT…   each UNIT (a unit file's path) is what systemd
+                               has loaded under its name: that very file, with
+                               no drop-in changing it and no reload pending.
+                               Before a unit omarock installed is started.
   omarock-files remove FILE…   each FILE, a drop-in of omarock's, deleted: moved
                                aside first, and deleted only if what was moved
                                is omarock's (else put back). One of yours put
@@ -38,9 +52,11 @@ where it is.
 import ctypes
 import errno
 import os
+import re
 import secrets
 import signal
 import stat
+import subprocess
 import sys
 
 ACL = "system.posix_acl_access"
@@ -254,6 +270,99 @@ def omarocks(fd):
     return stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and read_most(fd, 4096).startswith(b"# omarock:")
 
 
+def unit_ours(fd):
+    """A unit (or config) of omarock's: a file of yours with no other link,
+    whose first line is a comment naming omarock, as every one omarock
+    installs has."""
+    st = os.fstat(fd)
+    if not (stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_nlink == 1):
+        return False
+    first = read_most(fd, 4096).split(b"\n", 1)[0]
+    return first.startswith(b"# ") and b"omarock" in first
+
+
+def plain_mine(fd):
+    st = os.fstat(fd)
+    return stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_nlink == 1
+
+
+def put(path, data, ours, mode, private_folder, why):
+    """data into path, as dropin does, if path is missing or ours(fd); in a
+    folder of omarock's alone (private_folder), or any of yours."""
+    folder, base = os.path.split(os.path.abspath(path))
+    dfd = open_dir(folder, path)
+    try:
+        if private_folder:
+            st = os.fstat(dfd)
+            if st.st_uid != os.getuid() or st.st_mode & 0o077:
+                raise Refused("%s: its folder, %s, isn't omarock's alone (yours, 700): left as it is" % (path, folder))
+        try:
+            fd = open_at(dfd, base)
+        except FileNotFoundError:
+            name = staged(dfd, base, data, path, mode=mode)
+            renamed(dfd, name, base, RENAME_NOREPLACE, path)
+            return
+        except OSError:
+            raise Refused("%s isn't omarock's (%s): left as it is" % (path, why))
+        try:
+            if not ours(fd):
+                raise Refused("%s isn't omarock's (%s): left as it is" % (path, why))
+        finally:
+            os.close(fd)
+        name = staged(dfd, base, data, path, mode=mode)
+        swap(dfd, folder, name, base, path, ours, lambda fd: holds(fd, data))
+    finally:
+        os.close(dfd)
+
+
+def unit(path, data):
+    put(path, data, unit_ours, 0o600, False,
+        "a link, or a file of yours with omarock's name: move it aside, then run this again")
+
+
+def own(path, data, mode=0o600):
+    put(path, data, plain_mine, mode, True, "a link, or not a file of yours alone: move it aside, then run this again")
+
+
+def loaded(paths):
+    """Each unit file is what systemd loaded under its name, unchanged by a
+    drop-in, before omarock starts it: a unit of the same name read first (a
+    runtime or control folder), or a drop-in, would start something else."""
+    for path in paths:
+        name = os.path.basename(path)
+
+        def prop(key):
+            r = subprocess.run(["systemctl", "--user", "show", name, "-p", key, "--value"],
+                               capture_output=True, text=True, timeout=30)
+            return r.stdout.strip() if r.returncode == 0 else None
+        state, fragment, dropins, reload = prop("LoadState"), prop("FragmentPath"), prop("DropInPaths"), prop("NeedDaemonReload")
+        if state != "loaded":
+            raise Refused("%s: systemd hasn't loaded it (%s): not started" % (name, state or "no answer"))
+        try:
+            same = bool(fragment) and os.path.samefile(fragment, path)
+        except OSError:
+            same = False
+        if not same:
+            raise Refused("%s: systemd loaded %s, not the unit omarock installed (%s): not started; move that one aside, "
+                          "then run this again" % (name, fragment or "nothing", path))
+        if dropins:
+            raise Refused("%s: drop-ins change it (%s): not started, as omarock starts only the unit it installed; move "
+                          "them aside, then run this again" % (name, dropins))
+        if reload != "no":
+            raise Refused("%s: systemd hasn't loaded it as it is now (a reload is due): not started" % name)
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        except OSError:
+            fd = None
+        try:
+            ours = fd is not None and unit_ours(fd)
+        finally:
+            if fd is not None:
+                os.close(fd)
+        if not ours:
+            raise Refused("%s isn't omarock's unit: not started" % path)
+
+
 def dropin(path, data):
     # Its folder may be reached through a link (~/.config, kept with
     # dotfiles), but the drop-in itself never is one.
@@ -389,8 +498,11 @@ def private(paths, change):
 
 
 def main():
-    if len(sys.argv) < 2 or sys.argv[1] not in ("replace", "create", "dropin", "remove", "private", "open") \
-            or (sys.argv[1] in ("replace", "create", "dropin") and len(sys.argv) != 3):
+    if len(sys.argv) < 2 or sys.argv[1] not in ("replace", "create", "dropin", "unit", "own", "loaded", "remove",
+                                                "private", "open") \
+            or (sys.argv[1] in ("replace", "create", "dropin", "unit") and len(sys.argv) != 3) \
+            or (sys.argv[1] == "own" and len(sys.argv) not in (3, 4)) \
+            or (sys.argv[1] == "own" and len(sys.argv) == 4 and not re.fullmatch(r"[0-7]{3,4}", sys.argv[3])):
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2
     what, args = sys.argv[1], sys.argv[2:]
@@ -406,6 +518,13 @@ def main():
                 print("%s: %s: left as it is" % (path, e.strerror or e), file=sys.stderr)
                 code = max(code, 1)
         return code
+    if what == "loaded":
+        try:
+            loaded(args)
+        except Refused as e:
+            print(e, file=sys.stderr)
+            return e.code
+        return 0
     if what in ("private", "open"):
         for path in private(args, what == "private"):
             if what == "open":
@@ -419,7 +538,10 @@ def main():
     # The file is changed in one go, or not at all: a signal waits until it's done.
     signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
     try:
-        {"replace": replace, "create": create, "dropin": dropin}[what](args[0], data)
+        if what == "own":
+            own(args[0], data, int(args[1], 8) if len(args) > 1 else 0o600)
+        else:
+            {"replace": replace, "create": create, "dropin": dropin, "unit": unit}[what](args[0], data)
     except Refused as e:
         print(e, file=sys.stderr)
         return e.code

@@ -160,7 +160,13 @@ case ${1:-} in
     ((${#list[@]} == 0)) && exit 0
     present=()
     for u in "${list[@]}"; do [[ -f $units/$u.service ]] && present+=("$u"); done
-    ((${#present[@]} == 0)) || systemctl --user enable --now "${present[@]}"
+    ((${#present[@]} == 0)) && exit 0
+    # What systemd loaded under each name is omarock's unit as installed: not
+    # one of the same name read first, nor changed by a drop-in (it says why).
+    paths=()
+    for u in "${present[@]}"; do paths+=("$units/$u.service"); done
+    "$repo/tools/omarock-files" loaded "${paths[@]}" || exit 1
+    systemctl --user enable --now "${present[@]}"
     ;;
   *)
     sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'

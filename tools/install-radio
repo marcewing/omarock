@@ -22,23 +22,24 @@ fi
 share=$HOME/.local/share/omarock
 dest=$share/radio
 units=$HOME/.config/systemd/user
+files=$repo/tools/omarock-files
 install -d "$units"
 install -d -m 700 "$share" "$dest"
-put() {  # PATH-IN-COMMIT FILE
-  local tmp
-  tmp=$(mktemp "$2.XXXXXX")
-  if git -C "$repo" show "$commit:$1" >"$tmp" && mv -T -- "$tmp" "$2"; then return 0; fi
-  rm -f -- "$tmp"
-  return 1
-}
-put radio/omarock-radio.py "$dest/omarock-radio.py"
-put tools/omarock-art "$dest/omarock-art"
-put radio/omarock-radio.service "$units/omarock-radio.service"
-chmod 600 "$units/omarock-radio.service"
-echo "$commit" > "$dest/INSTALLED"
+# Only what's omarock's is replaced (tools/omarock-files), never through a
+# link: the relay and its helper in omarock's own folder (yours, 700), the
+# unit in place of an earlier one of omarock's (a unit of yours with its name
+# stays, and this stops), and the install record.
+show() { git -C "$repo" show "$commit:$1"; }
+show radio/omarock-radio.py | "$files" own "$dest/omarock-radio.py"
+show tools/omarock-art | "$files" own "$dest/omarock-art"
+show radio/omarock-radio.service | "$files" unit "$units/omarock-radio.service"
+echo "$commit" | "$files" own "$dest/INSTALLED"
 systemctl --user daemon-reload
 echo "omarock-radio installed from ${commit:0:7}"
 if $start; then
+  # What systemd loaded under its name is the unit just installed: not one of
+  # the same name it reads first, nor changed by a drop-in.
+  "$files" loaded "$units/omarock-radio.service"
   systemctl --user enable omarock-radio
   systemctl --user restart omarock-radio
   systemctl --user --no-pager --lines=0 status omarock-radio | grep -E "^●|Active:"

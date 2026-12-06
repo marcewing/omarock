@@ -18,16 +18,6 @@
 # yet (the shim or the unit changed, or it's new) is checked now: Soloist's
 # unit starts only a build that passed.
 set -euo pipefail
-# stage FILE [MODE]: stdin into FILE, through a new file beside it under a
-# name no one can know ahead (a fixed name could be a link someone put there
-# first), then one rename.
-stage() {
-  local tmp
-  tmp=$(mktemp "$1.XXXXXX") || return 1
-  if cat >"$tmp" && { [[ -z ${2:-} ]] || chmod "$2" "$tmp"; } && mv -T -- "$tmp" "$1"; then return 0; fi
-  rm -f -- "$tmp"
-  return 1
-}
 # What it writes is yours alone: folders 700, files 600.
 umask 077
 start=false
@@ -44,24 +34,29 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 install -d "$units"
 install -d -m 700 "$(dirname "$dest")" "$dest"
+# Only what's omarock's is replaced (tools/omarock-files), never through a
+# link: the service and the shim in omarock's own folder (yours, 700), the
+# units in place of earlier ones of omarock's (a unit of yours with one of
+# their names stays, and this stops), and the install record.
+files=$repo/tools/omarock-files
 for f in omarock-spotify.py soloist_ws.py spotify_web.py spotify_mpris.py; do
-  git -C "$repo" show "$commit:spotify/$f" | stage "$dest/$f"
+  git -C "$repo" show "$commit:spotify/$f" | "$files" own "$dest/$f"
 done
 soloist_changed=false
 # Built the same way each time, so a Soloist restarts only when it changed.
 git -C "$repo" show "$commit:spotify/omarock-soloist-shim.c" > "$work/omarock-soloist-shim.c"
 cc -O2 -Wall -shared -fPIC -o "$work/omarock-soloist-shim.so" "$work/omarock-soloist-shim.c" -ldl
 if ! cmp -s "$work/omarock-soloist-shim.so" "$dest/omarock-soloist-shim.so"; then
-  mv "$work/omarock-soloist-shim.so" "$dest/omarock-soloist-shim.so"
+  "$files" own "$dest/omarock-soloist-shim.so" 700 <"$work/omarock-soloist-shim.so"
   soloist_changed=true
 fi
 # Its name before 1.0.5.
 rm -f "$dest/omarock-soloist-key.so"
-echo "$commit" | stage "$dest/INSTALLED"
+echo "$commit" | "$files" own "$dest/INSTALLED"
 for u in omarock-soloist omarock-spotify; do
   git -C "$repo" show "$commit:spotify/$u.service" > "$work/$u.service"
   if ! cmp -s "$work/$u.service" "$units/$u.service"; then
-    stage "$units/$u.service" <"$work/$u.service"
+    "$files" unit "$units/$u.service" <"$work/$u.service"
     [[ $u == omarock-soloist ]] && soloist_changed=true
   fi
 done
@@ -78,6 +73,9 @@ private_soloist() {
 }
 private_soloist
 if $start; then
+  # What systemd loaded under each name is the unit just installed: not one
+  # of the same name it reads first, nor changed by a drop-in.
+  "$files" loaded "$units/omarock-soloist.service" "$units/omarock-spotify.service"
   systemctl --user enable omarock-soloist omarock-spotify
   systemctl --user restart omarock-spotify
   soloist=$HOME/.local/lib/omarock-soloist

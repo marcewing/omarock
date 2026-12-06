@@ -71,7 +71,7 @@ mpd with mpd's `null` output, or a private PipeWire.
 | `radio/` | omarock-radio, the relay mpd plays internet radio through: public servers only (below, "Stations, through public servers only") |
 | `apple-bridge/` | The Apple Music bridge, a macOS app, and its API (`API.md`) |
 | `patches/` | The mpd-mpris patch that makes Apple Music's stream play well, and the mpd one (merged upstream) |
-| `tools/` | Installers (`install-audio`, `install-spotify`, `install-sxm`, `install-radio`, `update-soloist`, `build-mpd-mpris`; `pin-sxm` writes `sxm/requirements.txt`), CLIs (`omarock-am`, `omarock-sp`, `omarock-volume`, `omarock-account`, `omarock-sources`, `omarock-resolve`), how `./install` and `omarock-account` change your files (`omarock-files`), the panel's cover fetcher (`omarock-art`), and the test harness (`capture/`) |
+| `tools/` | Installers (`install-audio`, `install-spotify`, `install-sxm`, `install-radio`, `update-soloist`, `build-mpd-mpris`; `pin-sxm` writes `sxm/requirements.txt`), CLIs (`omarock-am`, `omarock-sp`, `omarock-volume`, `omarock-account`, `omarock-sources`, `omarock-resolve`), how `./install`, `omarock-account` and the installers change your files (`omarock-files`), the panel's cover fetcher (`omarock-art`), and the test harness (`capture/`) |
 | `tests/` | node tests for the pure helpers, `test_art.py` for `tools/omarock-art`, `test_install_files.py` for how `./install` changes your files, `test_install_sound.py` for the sound step's output names, `test_install_sxm.py` for `tools/install-sxm`, `test_update_soloist.py` for `tools/update-soloist status`, `test_units.py` for the user units' restarts and isolated Python, and `test_cli_names.py` for names from outside in `omarock-sp` and `omarock-am` |
 
 ## How it works
@@ -308,6 +308,21 @@ mpd with mpd's `null` output, or a private PipeWire.
     thing (mpd-mpris's command line), the one systemd reads last, by name,
     wins: `./install` names a file of yours omarock's takes the place of, and
     writes nothing when one of yours is read after it.
+  - The installers (`tools/install-*`, `update-soloist`) put omarock's own
+    files in place the same way: in omarock's own folders (yours, 700) only
+    over a file of yours with no other link (`omarock-files own`); its units
+    and PipeWire config only where there's none, or over an earlier one of
+    omarock's, whose first line is a comment naming omarock, as every one it
+    installs has (`omarock-files unit`). Never through a link, the install
+    records (`INSTALLED`) included; one of yours with the same name stays,
+    and the install stops, saying so. And before omarock starts a unit of its
+    own (an installer, `./install`, a source's switch in the settings,
+    `update-soloist`), `omarock-files loaded` checks that what systemd has
+    loaded under that name is that very file, with no drop-in changing it and
+    no reload due: a unit of the same name read first (a runtime or control
+    folder), or a drop-in, would start something else. `tests/test_install_files.py`,
+    and `vm-checks` tries a unit of yours, a linked record and a drop-in on
+    `tools/install-radio`.
   - `./install --uninstall` takes omarock's mpd drop-ins out with
     `tools/omarock-files remove`: each is moved aside to a name no one can
     know ahead, and deleted only if what was moved is still omarock's (its

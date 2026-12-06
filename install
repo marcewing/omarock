@@ -308,8 +308,19 @@ active() { systemctl --user is-active --quiet "$1"; }
 turned_on() {
   local u
   for u; do
-    active "$u" && systemctl --user is-enabled --quiet "$u" 2>/dev/null || run systemctl --user enable --now "$u"
+    active "$u" && systemctl --user is-enabled --quiet "$u" 2>/dev/null && continue
+    ours_loaded "$u" || return 1
+    run systemctl --user enable --now "$u"
   done
+}
+# ours_loaded UNIT: what systemd loaded under UNIT's name is omarock's unit,
+# as installed (tools/omarock-files loaded), before omarock starts it: not one
+# of the same name read first, nor changed by a drop-in. Else says why.
+ours_loaded() {
+  local why
+  why=$("$repo/tools/omarock-files" loaded "$units/$1.service" 2>&1) && return 0
+  bad "$why"
+  return 1
 }
 # X-Omarock: omarock's own services answer only requests that carry it.
 # held_by_other URL: for a service on 127.0.0.1:PORT, whether another account
@@ -1504,7 +1515,7 @@ step_spotify() {
   step_soloist || return 1
   # Spotify is switched on at the end: its services run, and start at each
   # login, even if it was switched off before.
-  turned_on omarock-spotify omarock-soloist
+  turned_on omarock-spotify omarock-soloist || return 1
   wait_until "Waiting for omarock-spotify…" 20 sp_up || { bad "omarock-spotify doesn't answer: journalctl --user -u omarock-spotify -u omarock-soloist"; return 1; }
   ok "omarock-spotify and Soloist run"
 
@@ -1595,7 +1606,7 @@ step_sxm() {
     run "$repo/tools/install-sxm" --start || return 1
   else
     # Switched on at the end: running, and from each login.
-    turned_on omarock-sxm
+    turned_on omarock-sxm || return 1
   fi
   local user pass err again=false
   while :; do
@@ -1615,7 +1626,7 @@ u, p = sys.stdin.read().split("\0", 1)
 print(json.dumps({"username": u, "password": p}))' | write_private "$config/siriusxm.json"
       pass=""
       ok "saved the account"
-      run systemctl --user restart omarock-sxm
+      ours_loaded omarock-sxm && run systemctl --user restart omarock-sxm
     fi
     if wait_until "Signing in to SiriusXM…" 45 sxm_signed_in; then
       ok "omarock-sxm is signed in"
@@ -2185,7 +2196,7 @@ soloist_follow_bus() {
   [[ -f $share/audio/omarock-bus.conf ]] && want=true
   [[ $on == "$want" ]] && return 0
   explain "Spotify's player restarts, to play $($want && echo "through omarock's sound output" || echo "into your default output")."
-  run systemctl --user restart omarock-soloist
+  ours_loaded omarock-soloist && run systemctl --user restart omarock-soloist
 }
 
 # omarock's patched libFLAC, from before bridge 0.7.0 (patches/README.md):

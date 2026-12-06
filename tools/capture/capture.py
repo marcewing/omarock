@@ -8768,7 +8768,8 @@ def main():
             (home / ".local/share/omarock" / piece / "INSTALLED").write_text("harness\n")
             for name in unit_names:
                 (home / ".config/systemd/user").mkdir(parents=True, exist_ok=True)
-                (home / ".config/systemd/user" / (name + ".service")).touch()
+                # Each as omarock's own units start (omarock-files loaded).
+                (home / ".config/systemd/user" / (name + ".service")).write_text(f"# {name}: the harness's stand-in, omarock's\n")
                 (home / ".fake-systemd").mkdir(exist_ok=True)
                 (home / ".fake-systemd" / name).touch()
         log = work / "qs.log"

@@ -28,6 +28,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -754,8 +755,15 @@ def switched_on(tmp):
     for piece in ("spotify", "sxm"):
         (home / ".local/share/omarock" / piece).mkdir(parents=True)
         (home / ".local/share/omarock" / piece / "INSTALLED").write_text(head)
+    units = home / ".config/systemd/user"
+    units.mkdir(parents=True, exist_ok=True)
     for u in ("omarock-spotify", "omarock-soloist", "omarock-sxm"):
         h.sys(u + ".active")
+        # omarock's units, as systemd has them loaded (omarock-files loaded).
+        (units / (u + ".service")).write_text("# %s: omarock's, for the test\n[Service]\n" % u)
+        h.sys(u + ".service.LoadState", "loaded")
+        h.sys(u + ".service.FragmentPath", str(units / (u + ".service")))
+        h.sys(u + ".service.NeedDaemonReload", "no")
     (home / ".config/omarock/siriusxm.json").write_text('{"username": "u@example.org", "password": "x"}')
     (home / ".curl-reply").write_text('{"account": true, "loggedIn": true, "soloist": {"loggedIn": true}, '
                                       '"web": {"signedIn": true}}')
@@ -769,6 +777,85 @@ def switched_on(tmp):
     r = h.sh(overrides + "step_spotify && step_sxm; echo rc=$?")
     ran = commands(h)
     check("and run again, nothing", "rc=0" in r.stdout and ran == [], r.stdout + r.stderr + str(ran))
+
+
+def owned(tmp):
+    """HANCORE 12-06: the tools replace only omarock's own files, never through
+    a link, and start a unit only once systemd has that very file loaded
+    (omarock-files unit, own, loaded)."""
+    tool = Path(__file__).resolve().parent.parent / "tools/omarock-files"
+
+    def run(*args, stdin=b"", home=None):
+        env = dict(os.environ, HOME=str(home)) if home else None
+        if home:
+            env["PATH"] = str(home / "stub-bin") + ":" + env["PATH"]
+        return subprocess.run([str(tool), *args], input=stdin, capture_output=True, timeout=30, env=env)
+    units = Path(tmp) / "owned-units"
+    units.mkdir()
+    new = b"# omarock-radio: the test's\n[Service]\n"
+    r = run("unit", str(units / "a.service"), stdin=new)
+    made = units / "a.service"
+    check("unit: a new one is made, yours alone", r.returncode == 0 and made.read_bytes() == new
+          and stat.S_IMODE(made.stat().st_mode) == 0o600, r.stderr)
+    r = run("unit", str(made), stdin=new + b"# again\n")
+    check("unit: an earlier one of omarock's is replaced", r.returncode == 0 and made.read_bytes().endswith(b"# again\n"), r.stderr)
+    yours = units / "b.service"
+    yours.write_text("[Unit]\nDescription=mine\n")
+    r = run("unit", str(yours), stdin=new)
+    check("unit: one of yours with its name stays, and it says so",
+          r.returncode == 1 and yours.read_text() == "[Unit]\nDescription=mine\n" and b"isn't omarock's" in r.stderr, r.stderr)
+    target = Path(tmp) / "owned-target"
+    target.write_text("# omarock: looks like omarock's\n")
+    link = units / "c.service"
+    link.symlink_to(target)
+    r = run("unit", str(link), stdin=new)
+    check("unit: never through a link", r.returncode == 1 and link.is_symlink()
+          and target.read_text() == "# omarock: looks like omarock's\n", r.stderr)
+    twice = units / "d.service"
+    twice.write_text("# omarock-x: two names\n")
+    os.link(twice, Path(tmp) / "owned-other-name")
+    r = run("unit", str(twice), stdin=new)
+    check("unit: not a file with another name elsewhere", r.returncode == 1 and twice.read_text() == "# omarock-x: two names\n", r.stderr)
+
+    own = Path(tmp) / "owned-folder"
+    own.mkdir(mode=0o700)
+    r = run("own", str(own / "INSTALLED"), stdin=b"abc\n")
+    r2 = run("own", str(own / "INSTALLED"), stdin=b"def\n")
+    check("own: made, then replaced, in a folder of omarock's alone", r.returncode == 0 and r2.returncode == 0
+          and (own / "INSTALLED").read_bytes() == b"def\n", (r.stderr, r2.stderr))
+    r = run("own", str(own / "tool"), "700", stdin=b"#!/bin/sh\n")
+    check("own: with the mode asked for", r.returncode == 0 and stat.S_IMODE((own / "tool").stat().st_mode) == 0o700, r.stderr)
+    (own / "record").symlink_to(target)
+    r = run("own", str(own / "record"), stdin=b"x\n")
+    check("own: the record is never written through a link", r.returncode == 1 and (own / "record").is_symlink()
+          and target.read_text() == "# omarock: looks like omarock's\n", r.stderr)
+    own.chmod(0o755)
+    r = run("own", str(own / "INSTALLED"), stdin=b"ghi\n")
+    check("own: not in a folder others can open", r.returncode == 1 and (own / "INSTALLED").read_bytes() == b"def\n", r.stderr)
+    own.chmod(0o700)
+
+    # loaded: as systemd answers (the stand-in systemctl's $HOME/.sys).
+    h = Home(tmp, "owned")
+    unitfile = h.home / ".config/systemd/user/omarock-radio.service"
+    unitfile.parent.mkdir(parents=True, exist_ok=True)
+    unitfile.write_bytes(new)
+    for prop, value in (("LoadState", "loaded"), ("FragmentPath", str(unitfile)), ("NeedDaemonReload", "no")):
+        h.sys("omarock-radio.service." + prop, value)
+    r = run("loaded", str(unitfile), home=h.home)
+    check("loaded: systemd has omarock's unit loaded, as installed", r.returncode == 0, r.stderr)
+    elsewhere = h.home / "elsewhere.service"
+    elsewhere.write_bytes(new)
+    h.sys("omarock-radio.service.FragmentPath", str(elsewhere))
+    r = run("loaded", str(unitfile), home=h.home)
+    check("loaded: a unit of the same name read first is refused", r.returncode == 1 and b"not the unit omarock installed" in r.stderr, r.stderr)
+    h.sys("omarock-radio.service.FragmentPath", str(unitfile))
+    h.sys("omarock-radio.service.DropInPaths", str(h.home / ".config/systemd/user/omarock-radio.service.d/x.conf"))
+    r = run("loaded", str(unitfile), home=h.home)
+    check("loaded: so is one a drop-in changes", r.returncode == 1 and b"drop-ins change it" in r.stderr, r.stderr)
+    (h.home / ".sys/omarock-radio.service.DropInPaths").unlink()
+    h.sys("omarock-radio.service.NeedDaemonReload", "yes")
+    r = run("loaded", str(unitfile), home=h.home)
+    check("loaded: and one with a reload due", r.returncode == 1 and b"reload is due" in r.stderr, r.stderr)
 
 
 def soloist_shown(tmp):
@@ -843,6 +930,7 @@ def main():
         mpd_backoff(tmp)
         mpris_command_line(tmp)
         switched_on(tmp)
+        owned(tmp)
         soloist_shown(tmp)
         pairing(tmp)
     print(f"{len(failures)} failure(s)")

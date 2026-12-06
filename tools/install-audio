@@ -20,16 +20,6 @@
 # INSTALLED (the commit). ~/.config/pipewire/client.conf.d/50-omarock-players.conf
 # and the two units in ~/.config/systemd/user/.
 set -euo pipefail
-# stage FILE [MODE]: stdin into FILE, through a new file beside it under a
-# name no one can know ahead (a fixed name could be a link someone put there
-# first), then one rename.
-stage() {
-  local tmp
-  tmp=$(mktemp "$1.XXXXXX") || return 1
-  if cat >"$tmp" && { [[ -z ${2:-} ]] || chmod "$2" "$tmp"; } && mv -T -- "$tmp" "$1"; then return 0; fi
-  rm -f -- "$tmp"
-  return 1
-}
 # matches ARGS…: grep ARGS >/dev/null, for "… | matches PATTERN". It reads to the end:
 # grep -q stops at the first match, and the command writing into it, cut off, then
 # fails the whole pipe (pipefail).
@@ -98,19 +88,26 @@ if grep -q "@OUTPUT@" <<<"$bus_conf" || ! grep -q "target.object = \"$output\"" 
   echo "install-audio: couldn't pin the bus to $output; nothing installed" >&2
   exit 1
 fi
-printf '%s\n' "$bus_conf" | stage "$dest/omarock-bus.conf"
-show omarock-guard.py | stage "$dest/omarock-guard.py" 700
-show omarock-players.conf | stage "$client/50-omarock-players.conf"
-show omarock-bus.service | stage "$units/omarock-bus.service"
-show omarock-guard.service | stage "$units/omarock-guard.service"
-echo "$commit" | stage "$dest/INSTALLED"
+# Only what's omarock's is replaced (tools/omarock-files), never through a
+# link: the bus's files in omarock's own folder (yours, 700), the units and
+# the players' config in place of earlier ones of omarock's (one of yours
+# with one of their names stays, and this stops), and the records.
+files=$repo/tools/omarock-files
+printf '%s\n' "$bus_conf" | "$files" own "$dest/omarock-bus.conf"
+show omarock-guard.py | "$files" own "$dest/omarock-guard.py" 700
+show omarock-players.conf | "$files" unit "$client/50-omarock-players.conf"
+show omarock-bus.service | "$files" unit "$units/omarock-bus.service"
+show omarock-guard.service | "$files" unit "$units/omarock-guard.service"
+echo "$commit" | "$files" own "$dest/INSTALLED"
 # The records last, each whole.
-record() { local tmp; tmp=$(mktemp "$1.XXXXXX") && printf '%s\n' "$2" >"$tmp" && mv -T -- "$tmp" "$1"; }
-if [[ -n $ident ]]; then record "$device" "$ident"; else rm -f -- "$device"; fi
-record "$saved" "$output"
+if [[ -n $ident ]]; then printf '%s\n' "$ident" | "$files" own "$device"; else rm -f -- "$device"; fi
+printf '%s\n' "$output" | "$files" own "$saved"
 systemctl --user daemon-reload
 echo "omarock audio bus installed from ${commit:0:7}, pinned to $output"
 if $start; then
+  # What systemd loaded under each name is the unit just installed: not one
+  # of the same name it reads first, nor changed by a drop-in.
+  "$files" loaded "$units/omarock-bus.service" "$units/omarock-guard.service"
   systemctl --user enable omarock-bus omarock-guard
   systemctl --user restart omarock-bus omarock-guard
   systemctl --user --no-pager --lines=0 status omarock-bus omarock-guard | grep -E "^●|Active:"

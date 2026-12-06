@@ -12,16 +12,6 @@
 # in ~/.config/systemd/user/, and creates ~/.config/omarock/siriusxm.json
 # (mode 600) for the account if it isn't there. It never prints the account.
 set -euo pipefail
-# stage FILE [MODE]: stdin into FILE, through a new file beside it under a
-# name no one can know ahead (a fixed name could be a link someone put there
-# first), then one rename.
-stage() {
-  local tmp
-  tmp=$(mktemp "$1.XXXXXX") || return 1
-  if cat >"$tmp" && { [[ -z ${2:-} ]] || chmod "$2" "$tmp"; } && mv -T -- "$tmp" "$1"; then return 0; fi
-  rm -f -- "$tmp"
-  return 1
-}
 # What it writes is yours alone: folders 700, files 600.
 umask 077
 start=false
@@ -48,15 +38,21 @@ PIP_CONFIG_FILE=/dev/null "$venv/bin/python" -I -m pip --isolated install --quie
   --only-binary :all: --require-hashes -r <(git -C "$repo" show "$commit:sxm/requirements.txt")
 install -d "$units"
 install -d -m 700 "$share" "$dest" "$(dirname "$config")"
-git -C "$repo" show "$commit:sxm/omarock-sxm.py" | stage "$dest/omarock-sxm.py"
-git -C "$repo" show "$commit:sxm/omarock-sxm.service" | stage "$units/omarock-sxm.service"
-echo "$commit" | stage "$dest/INSTALLED"
-if [[ ! -e $config ]]; then
-  install -m 600 /dev/null "$config"
-  printf '{ "username": "you@example.com", "password": "" }\n' > "$config"
+# Only what's omarock's is replaced (tools/omarock-files), never through a
+# link: the service in omarock's own folder (yours, 700), the unit in place
+# of an earlier one of omarock's (a unit of yours with its name stays, and
+# this stops), and the install record.
+files=$repo/tools/omarock-files
+git -C "$repo" show "$commit:sxm/omarock-sxm.py" | "$files" own "$dest/omarock-sxm.py"
+git -C "$repo" show "$commit:sxm/omarock-sxm.service" | "$files" unit "$units/omarock-sxm.service"
+echo "$commit" | "$files" own "$dest/INSTALLED"
+# A login to fill in, if there's none: made only where nothing is, never
+# through a link.
+if [[ ! -e $config && ! -L $config ]]; then
+  printf '{ "username": "you@example.com", "password": "" }\n' | "$files" own "$config"
   echo "made $config: put your SiriusXM login in it (it stays readable only by you)"
 fi
-chmod 600 "$config"
+[[ -f $config && ! -L $config ]] && chmod 600 "$config"
 systemctl --user daemon-reload
 # pip gives what it installs modes of its own (755, 711): yours alone too, in
 # one walk that never follows a link (chmod -R follows one named to it), and
@@ -65,6 +61,9 @@ systemctl --user daemon-reload
 find "$venv" "$dest" -xdev \( -type d -o -type f -links 1 \) -uid "$(id -u)" -perm /077 -exec chmod -h go= -- {} +
 echo "omarock-sxm installed from ${commit:0:7}"
 if $start; then
+  # What systemd loaded under its name is the unit just installed: not one of
+  # the same name it reads first, nor changed by a drop-in.
+  "$files" loaded "$units/omarock-sxm.service"
   systemctl --user enable omarock-sxm
   systemctl --user restart omarock-sxm
   systemctl --user --no-pager --lines=0 status omarock-sxm | grep -E "^●|Active:"

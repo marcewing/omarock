@@ -156,6 +156,32 @@ for svc in "omarock-radio 8740 /health" "omarock-sxm 8720 /v1/health" "omarock-s
     [ "${opened:-0}" -ge 1000 -a "${answered:-0}" = "${opened:-0}" -a "$mine" != 000 -a "$mine" != 403 -a "$mine" != 503 ]
 done
 
+echo "== the installers replace only omarock's own files, and start only omarock's unit"
+uu=$HOME/.config/systemd/user rd=$HOME/.local/share/omarock/radio
+cp -p "$uu/omarock-radio.service" "$work/radio-unit.ours"
+printf '[Unit]\nDescription=mine\n[Service]\nExecStart=/bin/true\n' >"$uu/omarock-radio.service"
+before=$(sha256sum <"$uu/omarock-radio.service")
+"$repo/tools/install-radio" --start >"$work/logs/radio-yours.log" 2>&1; rc=$?
+check "install-radio leaves a unit of yours with omarock-radio's name as it is, and stops ($rc)" \
+  [ "$rc" != 0 -a "$(sha256sum <"$uu/omarock-radio.service")" = "$before" ]
+cp -p "$work/radio-unit.ours" "$uu/omarock-radio.service"
+mv "$rd/INSTALLED" "$work/radio-installed"
+printf 'theirs\n' >"$work/radio-target"
+ln -s "$work/radio-target" "$rd/INSTALLED"
+"$repo/tools/install-radio" >"$work/logs/radio-link.log" 2>&1; rc=$?
+check "and never writes its record through a link ($rc)" [ "$rc" != 0 -a "$(cat "$work/radio-target")" = theirs -a -L "$rd/INSTALLED" ]
+rm -f "$rd/INSTALLED"
+mv "$work/radio-installed" "$rd/INSTALLED"
+mkdir -p "$uu/omarock-radio.service.d"
+printf '[Service]\nEnvironment=MINE=1\n' >"$uu/omarock-radio.service.d/mine.conf"
+"$repo/tools/install-radio" --start >"$work/logs/radio-dropin.log" 2>&1; rc=$?
+said=$(grep -c 'drop-ins change it' "$work/logs/radio-dropin.log")
+check "and doesn't start omarock-radio while a drop-in changes it, saying why ($rc, $said)" [ "$rc" != 0 -a "$said" -ge 1 ]
+rm -rf "$uu/omarock-radio.service.d"
+"$repo/tools/install-radio" --start >"$work/logs/radio-again.log" 2>&1; rc=$?
+state=$(systemctl --user is-active omarock-radio)
+check "and with it gone, it does ($rc, $state)" [ "$rc" = 0 -a "$state" = active ]
+
 echo "== another account holding the ports omarock connects to"
 squat() { as_other python3 -I -c 'import socket, sys, time; s = socket.create_server(("127.0.0.1", int(sys.argv[1]))); time.sleep(float(sys.argv[2]))' "$@"; }
 systemctl --user stop omarock-soloist
