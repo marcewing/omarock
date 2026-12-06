@@ -1982,17 +1982,18 @@ stop_units() {  # UNIT...: stop and disable those that are installed
   ((${#have[@]} == 0)) || run systemctl --user disable --now "${have[@]}"
 }
 # own_units UNIT...: those whose unit file is omarock's, and is what systemd
-# has loaded under its name, unchanged by a drop-in (tools/omarock-files
-# loaded): the ones omarock may stop, disable and delete. A unit of yours with
-# one of their names, or one systemd reads first, is left as it is, and said
-# (on stderr: what's printed is the list).
+# has loaded under its name (tools/omarock-files ours): the ones omarock may
+# stop, disable and delete. A drop-in of yours on one doesn't make it yours
+# (its folder, yours, stays). A unit of yours with one of their names, or one
+# systemd reads first, is left as it is, and said (on stderr: what's printed
+# is the list).
 own_units() {
   local u why have=()
   for u; do [[ -e $units/$u.service || -L $units/$u.service ]] && have+=("$u"); done
   ((${#have[@]} == 0)) && return 0
   systemctl --user daemon-reload 2>/dev/null
   for u in "${have[@]}"; do
-    if why=$("$repo/tools/omarock-files" loaded "$units/$u.service" 2>&1); then echo "$u"
+    if why=$("$repo/tools/omarock-files" ours "$units/$u.service" 2>&1); then echo "$u"
     else note "left as it is: $why" >&2; fi
   done
 }

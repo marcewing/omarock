@@ -320,12 +320,15 @@ mpd with mpd's `null` output, or a private PipeWire.
     `update-soloist`), `omarock-files loaded` checks that what systemd has
     loaded under that name is that very file, with no drop-in changing it and
     no reload due: a unit of the same name read first (a runtime or control
-    folder), or a drop-in, would start something else. Removing is the same
-    the other way: `./install --remove` and `--uninstall` stop and disable a
-    unit only if it passes that check, and delete it, or the players'
-    config, only if it's still omarock's when it goes (`omarock-files
-    remove-unit`); one of yours with its name is left, running, and said. A
-    token file the `appleTokenFile` setting names is yours, and stays.
+    folder), or a drop-in, would start something else. Stopping and removing
+    are the same the other way: `./install --remove`, `--uninstall` and a
+    source's switch turned off (`omarock-sources stop`) stop and disable a
+    unit only if its file is omarock's and is what systemd has loaded under
+    its name (`omarock-files ours`: a drop-in of yours on it doesn't make it
+    yours, and its folder stays), and delete it, or the players' config,
+    only if it's still omarock's when it goes (`omarock-files remove-unit`);
+    one of yours with its name is left, running, and said. A token file the
+    `appleTokenFile` setting names is yours, and stays.
     `tests/test_install_files.py`, and `vm-checks` tries a unit of yours, a
     linked record and a drop-in on `tools/install-radio`, and a unit of
     yours on `./install --remove radio`.

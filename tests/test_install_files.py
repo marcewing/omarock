@@ -852,6 +852,8 @@ def owned(tmp):
     h.sys("omarock-radio.service.DropInPaths", str(h.home / ".config/systemd/user/omarock-radio.service.d/x.conf"))
     r = run("loaded", str(unitfile), home=h.home)
     check("loaded: so is one a drop-in changes", r.returncode == 1 and b"drop-ins change it" in r.stderr, r.stderr)
+    r = run("ours", str(unitfile), home=h.home)
+    check("ours: but it's still omarock's to stop or delete (a drop-in of yours doesn't make it yours)", r.returncode == 0, r.stderr)
     (h.home / ".sys/omarock-radio.service.DropInPaths").unlink()
     h.sys("omarock-radio.service.NeedDaemonReload", "yes")
     r = run("loaded", str(unitfile), home=h.home)
@@ -900,6 +902,39 @@ def removed_owned(tmp):
     log = h.log("systemctl.log")
     check("omarock's unit file, but another loaded under its name: nothing stopped, the file stays",
           unit.exists() and "disable" not in log, r.stdout + r.stderr + log)
+    # omarock's own, with a drop-in of yours on it: stopped and deleted; the
+    # drop-in's folder, yours, stays.
+    loaded_as(unit)
+    dropins = units / "omarock-radio.service.d"
+    dropins.mkdir()
+    (dropins / "mine.conf").write_text("[Service]\nEnvironment=MINE=1\n")
+    h.sys("omarock-radio.service.DropInPaths", str(dropins / "mine.conf"))
+    share.mkdir(parents=True, exist_ok=True)
+    (h.home / "systemctl.log").unlink()
+    r = h.sh("un_radio --remove; echo rc=$?", answers="Remove omarock-radio?=y\n")
+    log = h.log("systemctl.log")
+    check("omarock's unit with a drop-in of yours on it: stopped and deleted, with its folder; your drop-in stays",
+          not unit.exists() and "--user disable --now omarock-radio.service" in log and not share.exists()
+          and (dropins / "mine.conf").exists(), r.stdout + r.stderr + log)
+    (h.home / ".sys/omarock-radio.service.DropInPaths").unlink()
+
+    # The settings' Off switch (omarock-sources stop): one of yours with
+    # omarock-sxm's name is left running and enabled, and said.
+    sxm = units / "omarock-sxm.service"
+    sxm.write_text("[Unit]\nDescription=mine\n")
+    for prop, value in (("LoadState", "loaded"), ("FragmentPath", str(sxm)), ("NeedDaemonReload", "no")):
+        h.sys("omarock-sxm.service." + prop, value)
+    (h.home / "systemctl.log").unlink(missing_ok=True)
+    r = subprocess.run([str(ROOT / "tools/omarock-sources"), "stop", "siriusxm"], capture_output=True, text=True, timeout=60,
+                       env=dict(os.environ, HOME=str(h.home), PATH=f"{h.bin}:{os.environ['PATH']}"))
+    log = h.log("systemctl.log")
+    check("the settings' Off switch leaves a unit of yours with omarock-sxm's name running and enabled, and says so",
+          r.returncode == 1 and "disable" not in log and "isn't omarock's" in r.stderr, (r.returncode, r.stderr, log))
+    sxm.write_text("# omarock-sxm: omarock's, for the test\n[Service]\n")
+    r = subprocess.run([str(ROOT / "tools/omarock-sources"), "stop", "siriusxm"], capture_output=True, text=True, timeout=60,
+                       env=dict(os.environ, HOME=str(h.home), PATH=f"{h.bin}:{os.environ['PATH']}"))
+    log = h.log("systemctl.log")
+    check("and omarock's own, it stops", r.returncode == 0 and "--user disable --now omarock-sxm" in log, (r.returncode, r.stderr, log))
 
     # The token file appleTokenFile names is yours: it stays.
     cfg = h.home / ".config/omarock"

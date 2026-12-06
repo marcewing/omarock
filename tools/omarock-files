@@ -27,6 +27,11 @@
                                has loaded under its name: that very file, with
                                no drop-in changing it and no reload pending.
                                Before a unit omarock installed is started.
+  omarock-files ours UNIT…     each UNIT is omarock's unit file, and what
+                               systemd has loaded under its name, drop-ins
+                               aside (a drop-in of yours on omarock's unit
+                               doesn't make it yours). Before omarock stops,
+                               disables or deletes one.
   omarock-files remove-unit FILE…  each FILE, a unit or config of omarock's (as
                                unit has them), deleted as remove deletes a
                                drop-in; one of yours with its name stays.
@@ -327,10 +332,13 @@ def own(path, data, mode=0o600):
     put(path, data, plain_mine, mode, True, "a link, or not a file of yours alone: move it aside, then run this again")
 
 
-def loaded(paths):
+def loaded(paths, starting=True):
     """Each unit file is what systemd loaded under its name, unchanged by a
     drop-in, before omarock starts it: a unit of the same name read first (a
-    runtime or control folder), or a drop-in, would start something else."""
+    runtime or control folder), or a drop-in, would start something else.
+    Not starting (stopping, deleting): drop-ins and a reload due aside, as a
+    drop-in of yours on omarock's unit doesn't make the unit yours."""
+    done = "not started" if starting else "left as it is"
     for path in paths:
         name = os.path.basename(path)
 
@@ -340,18 +348,18 @@ def loaded(paths):
             return r.stdout.strip() if r.returncode == 0 else None
         state, fragment, dropins, reload = prop("LoadState"), prop("FragmentPath"), prop("DropInPaths"), prop("NeedDaemonReload")
         if state != "loaded":
-            raise Refused("%s: systemd hasn't loaded it (%s): not started" % (name, state or "no answer"))
+            raise Refused("%s: systemd hasn't loaded it (%s): %s" % (name, state or "no answer", done))
         try:
             same = bool(fragment) and os.path.samefile(fragment, path)
         except OSError:
             same = False
         if not same:
-            raise Refused("%s: systemd loaded %s, not the unit omarock installed (%s): not started; move that one aside, "
-                          "then run this again" % (name, fragment or "nothing", path))
-        if dropins:
+            raise Refused("%s: systemd loaded %s, not the unit omarock installed (%s): %s; move that one aside, "
+                          "then run this again" % (name, fragment or "nothing", path, done))
+        if starting and dropins:
             raise Refused("%s: drop-ins change it (%s): not started, as omarock starts only the unit it installed; move "
                           "them aside, then run this again" % (name, dropins))
-        if reload != "no":
+        if starting and reload != "no":
             raise Refused("%s: systemd hasn't loaded it as it is now (a reload is due): not started" % name)
         try:
             fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
@@ -363,7 +371,7 @@ def loaded(paths):
             if fd is not None:
                 os.close(fd)
         if not ours:
-            raise Refused("%s isn't omarock's unit: not started" % path)
+            raise Refused("%s isn't omarock's unit: %s" % (path, done))
 
 
 def dropin(path, data):
@@ -503,8 +511,8 @@ def private(paths, change):
 
 
 def main():
-    if len(sys.argv) < 2 or sys.argv[1] not in ("replace", "create", "dropin", "unit", "own", "loaded", "remove",
-                                                "remove-unit", "private", "open") \
+    if len(sys.argv) < 2 or sys.argv[1] not in ("replace", "create", "dropin", "unit", "own", "loaded", "ours",
+                                                "remove", "remove-unit", "private", "open") \
             or (sys.argv[1] in ("replace", "create", "dropin", "unit") and len(sys.argv) != 3) \
             or (sys.argv[1] == "own" and len(sys.argv) not in (3, 4)) \
             or (sys.argv[1] == "own" and len(sys.argv) == 4 and not re.fullmatch(r"[0-7]{3,4}", sys.argv[3])):
@@ -523,9 +531,9 @@ def main():
                 print("%s: %s: left as it is" % (path, e.strerror or e), file=sys.stderr)
                 code = max(code, 1)
         return code
-    if what == "loaded":
+    if what in ("loaded", "ours"):
         try:
-            loaded(args)
+            loaded(args, starting=what == "loaded")
         except Refused as e:
             print(e, file=sys.stderr)
             return e.code

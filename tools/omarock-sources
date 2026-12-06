@@ -152,8 +152,16 @@ case ${1:-} in
     read -ra list <<<"$(services "${2:-}")"
     ((${#list[@]} == 0)) && exit 0
     present=()
-    for u in "${list[@]}"; do [[ -f $units/$u.service ]] && present+=("$u"); done
+    # Only omarock's own: its unit file, and what systemd has loaded under its
+    # name (a drop-in of yours on it aside). One of yours with its name is
+    # left as it is, and said.
+    left=0
+    for u in "${list[@]}"; do
+      [[ -f $units/$u.service ]] || continue
+      if "$repo/tools/omarock-files" ours "$units/$u.service"; then present+=("$u"); else left=1; fi
+    done
     ((${#present[@]} == 0)) || systemctl --user disable --now "${present[@]}"
+    exit "$left"
     ;;
   start)
     read -ra list <<<"$(services "${2:-}")"
