@@ -113,12 +113,12 @@ var schema = [
     description: "Deletes the bridge's address and token here, and the patched builds for its stream. The bridge on your Mac remains." },
 
   { key: "sound", type: "source", source: "sound", name: "omarock's sound output", label: "omarock's sound output", switchless: true,
-    description: "Everything omarock plays goes into one output, with one volume, and never moves to another.",
-    setUpDescription: "Optional, and most don't need it: everything omarock plays goes into one output you pick, with one volume, and never moves to another. It matters when some output must never carry music (a radio transmitter's audio interface, say)." },
+    description: "Everything omarock plays goes into one output, \"omarock\", with one volume. It plays into your default output, and can be moved like any app.",
+    setUpDescription: "Optional: everything omarock plays (mpd, Spotify) goes into one output, \"omarock\", with one volume for all of it. It plays into your default output, and can be moved like any app." },
   { key: "soundUpdate", type: "action", source: "sound", name: "omarock's sound output", when: "fix",
     updateDescription: "omarock was updated, and its sound output has changes to install. Update does it, in a terminal: the music stops for a moment." },
   { key: "soundRemove", type: "action", label: "Remove omarock's sound output", button: "Remove…", source: "sound", remove: true,
-    description: "omarock then plays into your default output, and follows it when that changes." },
+    description: "mpd and Spotify then each play into your default output, each with its own volume." },
 
   { key: "topSongs", type: "enum", label: "An artist's top songs", options: ["At the top", "At the bottom"],
     defaultValue: "At the top",

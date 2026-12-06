@@ -2,8 +2,8 @@
 // accent-insensitive search patterns, cover lookup and display formatting.
 // No QML imports, so node can test it (tests/mpd.test.js).
 
-// mpd output commands. omarock never sends these: this machine's other audio
-// outputs are radio transmitters, and mpd is pinned to one safe output.
+// mpd output commands. omarock never sends these: where its sound goes is the
+// user's to say, in mpd.conf and their mixer, not the player's.
 var FORBIDDEN = ["enableoutput", "disableoutput", "toggleoutput", "outputset"]
 
 function isForbidden(text) {

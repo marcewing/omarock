@@ -20,10 +20,9 @@ An agent helping set up or fix someone's system:
 - **Asks before changing system config:** mpd.conf,
   `~/.config/omarchy/shell.json`, PipeWire or WirePlumber config, systemd
   units. It backs a file up before editing it, and says what changed.
-- **Treats the audio bus's output as a safety choice.** Some machines have
-  outputs that must never carry music (a radio transmitter's audio interface,
-  say). The bus plays only into the output `tools/install-audio --output`
-  pinned; the agent never picks it, or changes it, without the user.
+- **Leaves where sound goes to the user.** It doesn't move the bus's output,
+  change the default output, or link streams by hand: some machines have
+  outputs that must never carry music, and only the user knows which.
 - **Leaves starting music to the user.** It doesn't play, skip or switch
   sources on someone's system just to test.
 - **Installs services from a commit** (`tools/install-audio`,
@@ -52,7 +51,7 @@ mpd with mpd's `null` output, or a private PipeWire.
 | `GuardedField.qml`, `Editing.js` | Every text field omarock has: Omarchy's, but read-only to Qt, always, so Qt never reads the clipboard into it; the field does its own typing, deleting, cut and undo (`Editing.js`, pure, tested), and a paste goes through `wl-paste`, at most 4 KB and 2 s. Its owner takes its keys through `keyPressed` (below, "The clipboard, read only on a paste") |
 | `Wave.js`, `WavyOutline.qml` | The search box's wavy outline while Time Machine keeps search to its year: the path (pure, tested), and the shape drawing it in the field's own colors |
 | `SettingsView.qml` | The settings (`,` or the gear): Settings.js as a form, each source with its service's state; settings go into settings.json, accounts, keys and the music folder through `tools/omarock-account` |
-| `Setup.js`, `SetupView.qml` | A piece's setup window (Set up…): how it works, what it needs, links, and its fields (checked live against the bridge for Apple Music); Start setup saves them through `tools/omarock-account`, then runs `./install PIECE` in a terminal with the window's choices (`--yes terms`, `--output NAME`) |
+| `Setup.js`, `SetupView.qml` | A piece's setup window (Set up…): how it works, what it needs, links, and its fields (checked live against the bridge for Apple Music); Start setup saves them through `tools/omarock-account`, then runs `./install PIECE` in a terminal with the window's choices (`--yes terms`, `--no mpris`) |
 | `Info.js` | Pure helpers: the info card's contents for each source |
 | `AppleClient.qml`, `Apple.js` | A client for the bridge API (apple-bridge/API.md), shaped like MpdClient; Apple Music's and Spotify's rows and views |
 | `SxmClient.qml`, `Sxm.js` | SiriusXM, through omarock-sxm |
@@ -65,14 +64,14 @@ mpd with mpd's `null` output, or a private PipeWire.
 | `Job.qml` | Every command the panel runs is one (StdinProcess too): a Process stopped past its deadline, and whose start that fails ends as an exit with code 127 and no output (below, "Bounded answers, finite helpers") |
 | `Fetch.qml`, `Reply.js` | HTTP for the panel, through curl, capped and on time, the request on curl's stdin; and the look over an answer from outside before it's parsed (pure, tested) |
 | `History.js`, `HistoryClient.qml` | History (`H`): what's been played here, from every source, in `~/.local/share/omarock/history.jsonl` (a line of JSON a play), for `historyDays`. `Panel.tickHistory` counts how long the song playing has been heard (half of it or 4 minutes; a station's song 30 s; the file-only `historyAfter` for tests); one panel adds plays (`Keeper.js`'s "history" job). A play is written in one go (the file less what's too old, then the play, moved into place), holding a lock on the file's folder that Clear and `tools/omarock-history clear` take too, so a clear is never undone; a read that fails writes nothing. Rows replay by where they were heard (`Panel.activateHistory`); `tools/omarock-history` reads it |
-| `audio/` | The optional PipeWire bus (one volume, one pinned output) and its guard: "omarock's sound output" in the settings |
+| `audio/` | The optional PipeWire bus (one volume for all of omarock's sound; its output an ordinary app's): "omarock's sound output" in the settings |
 | `spotify/` | omarock-spotify (the bridge API for Spotify), Soloist's unit and the shim loaded into Soloist (`omarock-soloist-shim.c`: its key off its command line, its control port for your account alone), the Web API client, MPRIS |
 | `sxm/` | omarock-sxm, the SiriusXM relay |
 | `radio/` | omarock-radio, the relay mpd plays internet radio through: public servers only (below, "Stations, through public servers only") |
 | `apple-bridge/` | The Apple Music bridge, a macOS app, and its API (`API.md`) |
 | `patches/` | The mpd-mpris patch that makes Apple Music's stream play well, and the mpd one (merged upstream) |
 | `tools/` | Installers (`install-audio`, `install-spotify`, `install-sxm`, `install-radio`, `update-soloist`, `build-mpd-mpris`; `pin-sxm` writes `sxm/requirements.txt`), CLIs (`omarock-am`, `omarock-sp`, `omarock-volume`, `omarock-account`, `omarock-sources`, `omarock-resolve`), how `./install`, `omarock-account` and the installers change your files (`omarock-files`), the panel's cover fetcher (`omarock-art`), and the test harness (`capture/`) |
-| `tests/` | node tests for the pure helpers, `test_art.py` for `tools/omarock-art`, `test_install_files.py` for how `./install` changes your files, `test_install_sound.py` for the sound step's output names, `test_install_sxm.py` for `tools/install-sxm`, `test_update_soloist.py` for `tools/update-soloist status`, `test_units.py` for the user units' restarts and isolated Python, and `test_cli_names.py` for names from outside in `omarock-sp` and `omarock-am` |
+| `tests/` | node tests for the pure helpers, `test_art.py` for `tools/omarock-art`, `test_install_files.py` for how `./install` changes your files, `test_install_sxm.py` for `tools/install-sxm`, `test_update_soloist.py` for `tools/update-soloist status`, `test_units.py` for the user units' restarts and isolated Python, and `test_cli_names.py` for names from outside in `omarock-sp` and `omarock-am` |
 
 ## How it works
 
@@ -203,13 +202,12 @@ mpd with mpd's `null` output, or a private PipeWire.
 - **What the settings say of services comes from systemd.**
   `tools/omarock-sources state` gives each of a source's units, running
   (is-active) and starting with the session (is-enabled), and for the sound
-  output, whether mpd.conf has omarock's output alone and the bus is aimed
-  at the output `tools/install-audio` pinned. A source switched off says its
+  output, whether mpd.conf has omarock's output alone. A source switched off says its
   services are stopped only when none runs or starts; otherwise (a setup
   that stopped short, a switch saved by hand) it needs you: a Fix… and a dot
-  (`Panel.needsYou`). The sound output says it plays only into its output
-  only when mpd plays into the bus alone, the bus and omarock-guard run, and
-  the pin holds (`Panel.soundProblem`). `--only services`, with
+  (`Panel.needsYou`). The sound output says it carries everything omarock
+  plays only when mpd plays into the bus alone and the bus runs
+  (`Panel.soundProblem`). `--only services`, with
   `fake-systemctl`'s units in `$HOME/.fake-systemd`.
 - **Nothing private where other accounts can see it.** Any account on the
   machine can read every process's command line (`ps`), so keys, tokens, the
@@ -356,12 +354,6 @@ mpd with mpd's `null` output, or a private PipeWire.
   - Soloist runs from the very file its unit hashed (open on fd 3, run as
     `/proc/self/fd/3`; the shim names it `soloist` again), and a download is
     checked and installed from one open of it.
-  - The audio guard holds the bus to the output `tools/install-audio` pinned
-    (`~/.config/omarock/audio-output`), whatever the bus's own settings say,
-    and to the device that output was then (`audio-output-device.json`: the
-    port it's plugged into, its serial number), whatever else gets its name.
-    A link it couldn't check or cut is tried again each second; a cut is
-    said to be made only once PipeWire shows it gone.
   - curl in the tools ignores `~/.curlrc` and proxy settings (`-q
     --noproxy '*'`), as the panel's does: requests carry tokens, and go to
     loopback or the Mac.
@@ -524,7 +516,6 @@ python3 -I tests/test_art.py
 python3 -I tests/test_install_files.py                  # ./install's file helpers, in a scratch home
 python3 -I tests/test_bridge_token.py                   # the bridge's token goes only to the bridge it came from
 python3 -I radio/test_relay.py                          # omarock-radio: public servers only, no playlists
-python3 -I tests/test_install_sound.py                  # an output's name never reaches the terminal raw
 python3 -I tests/test_install_sxm.py                    # install-sxm: wheels only, your pip settings left out
 python3 -I tests/test_update_soloist.py                 # update-soloist status, cut short by a deadline
 python3 -I tests/test_units.py                          # the user units: restarts that back off, isolated Python
@@ -565,9 +556,9 @@ everything else:
   that only logs and keeps the units "enabled" in the test HOME, and Omarchy's
   terminal launcher, which plays a setup or removal out on the test HOME's
   files (as `./install` would leave them) without a terminal or `./install`;
-  `fake-tailscale`, `fake-avahi-browse` and `fake-pactl` give the setup windows
-  a tailnet's Mac, the bridges "on the network" that `$HOME/.fake-avahi` lists,
-  and two outputs, `fake-hyprctl` stands in for the compositor (a window it
+  `fake-tailscale` and `fake-avahi-browse` give the setup windows
+  a tailnet's Mac and the bridges "on the network" that `$HOME/.fake-avahi` lists,
+  `fake-hyprctl` stands in for the compositor (a window it
   says is tiled gets floated, if it's this shell's: its class and pid;
   `--only window-float`). `ssh` and `scp` there fail at once: nothing
   should reach another machine. The fake bridge pairs (API.md): `POST
@@ -901,21 +892,19 @@ is installed by `./install spotify`. It ends with "0 failure(s)".
 
 **PipeWire** (audio/)
 - A stream with `node.dont-fallback` whose target is missing needs `node.linger`.
-  Without it, WirePlumber fails it, and module-loopback unloads the whole bus.
+  Without it, WirePlumber fails it: mpd's and Soloist's streams wait for a
+  missing bus that way (`omarock-players.conf`).
 - `pw-play` reports its own application name: match streams by `node.name`.
 - PipeWire reads `$HOME/.config/pipewire` even with `XDG_CONFIG_HOME` set, so a
   test PipeWire needs a HOME of its own.
-- An output's node name isn't the device's: WirePlumber builds it from udev's
-  vendor and model (and serial number, if the device has one), names a second
-  device of the same model "….2", in the order they come, and gives a name back
-  when its device goes. So two of a model with no serial number can swap
-  names when one is plugged in again. `target.object` matches whatever has the
-  name, so the guard checks the device behind it (its `device.id`), by the
-  port it's plugged into (`device.bus-path`). `test-device.c` stands in for
-  such a card on the test PipeWire: a client's device and its null sink.
-- `pw-dump ID` prints nothing for an id that isn't there, as it may when it
-  fails: the guard takes a link as gone only from a whole dump (the core in
-  it) without it.
+- WirePlumber (0.5.18) remembers where a stream was moved, across a restart,
+  only when `target.object` is set to the output's `object.serial` as a
+  `Spa:Id`, as pipewire-pulse does for pavucontrol: set to a node name, the
+  move works but isn't remembered (`state-stream.lua` looks the value up as
+  a serial). `test-bus.py` moves the bus the remembered way.
+- With the bus picked as the default output, WirePlumber doesn't link the
+  bus's output into the bus (they share a `node.link-group`): it plays into
+  the next output instead.
 
 **Spotify's Soloist**
 - Soloist reports the account's playback wherever it plays: on another

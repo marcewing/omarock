@@ -67,18 +67,17 @@ switch() {  # KEY true|false: the source's switch, as ./install sets it
         [[ -e $HOME/.removed-$f ]] && mv "$HOME/.removed-$f" "$config/$f"
       done
       switch appleMusic true ;;
-    # The bus, pinned to its output, the bus and the guard running, and mpd
-    # playing into the bus (an mpd.conf of the harness's own, if none).
+    # The bus running, and mpd playing into it (an mpd.conf of the
+    # harness's own, if none).
     setup:sound)
       mkdir -p "$share/audio" && echo harness >"$share/audio/INSTALLED"
-      echo 'target.object = "alsa_output.test-speakers"' >"$share/audio/omarock-bus.conf"
-      echo alsa_output.test-speakers >"$config/audio-output"
-      touch "$HOME/.fake-systemd/omarock-bus" "$HOME/.fake-systemd/omarock-guard"
+      echo "# the harness's bus" >"$share/audio/omarock-bus.conf"
+      touch "$HOME/.fake-systemd/omarock-bus"
       mkdir -p "$HOME/.config/mpd"
       [[ -e $HOME/.config/mpd/mpd.conf ]] \
         || printf '# harness\naudio_output {\n    type "pipewire"\n    name "omarock"\n    target "omarock"\n}\n' >"$HOME/.config/mpd/mpd.conf" ;;
     remove:sound)
-      rm -rf "$share/audio" "$config/audio-output" "$HOME/.fake-systemd/omarock-bus" "$HOME/.fake-systemd/omarock-guard"
+      rm -rf "$share/audio" "$HOME/.fake-systemd/omarock-bus"
       [[ $(head -n 1 "$HOME/.config/mpd/mpd.conf" 2>/dev/null) == "# harness" ]] && rm -f "$HOME/.config/mpd/mpd.conf" ;;
   esac
   record done 0

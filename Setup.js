@@ -20,8 +20,6 @@
 //     goes to ./install as --yes ARG or --no ARG;
 //   "mac": the Mac running the bridge, from the tailnet's Macs or typed,
 //     checked live: it has to answer;
-//   "output": one of PipeWire's outputs, which goes to ./install as
-//     --output NAME;
 //   "pair": the pairing code the Mac's bridge shows. The window trades it
 //     for the bridge's token as soon as it's typed (tools/omarock-account
 //     bridge-pair), so the token goes straight into its file; a token that
@@ -137,13 +135,12 @@ var pages = {
   sound: {
     name: "omarock's sound output",
     intro: [
-      "Optional, and most don't need it. When set up, everything omarock plays (mpd, Spotify) goes into one output you pick, with one volume. It never moves to another output: if that output goes away, omarock waits, silent.",
-      "That matters if some outputs must never carry music: a radio transmitter's audio interface, say, or a TV in another room."
+      "Optional. When set up, everything omarock plays (mpd, Spotify) goes into one output, \"omarock\", with one volume for all of it, omarock's volume knob.",
+      "It plays into your default output, like any app, and follows it when that changes. To play omarock somewhere else, move it as you would any app: Omarchy's audio output switch, or pavucontrol."
     ],
     steps: [
-      { title: "The output",
-        text: ["Pick the one for your speakers or headphones."],
-        fields: [{ key: "output", type: "output", required: true, needs: "the output", arg: "output" }] }
+      { title: "What Start setup does",
+        text: ["Installs the bus (a small PipeWire process, audio/README.md), and changes mpd.conf so mpd plays into it, after asking you in the terminal."] }
     ]
   }
 }
@@ -173,8 +170,8 @@ function bridgeUrl(address) {
 
 // What the fields start with: what's set already (known: tools/omarock-account
 // show), for a line or the Mac; nothing typed for a secret; a switch as its
-// default; the default output.
-function initial(piece, known, defaultOutput) {
+// default.
+function initial(piece, known) {
   known = known || {}
   var out = {}
   fields(piece).forEach(function(f) {
@@ -182,7 +179,6 @@ function initial(piece, known, defaultOutput) {
     else if (f.type === "secret") out[f.key] = ""
     else if (f.type === "check") out[f.key] = f.defaultValue === true
     else if (f.type === "mac") out[f.key] = typeof known.appleBridge === "string" ? known.appleBridge : ""
-    else if (f.type === "output") out[f.key] = defaultOutput && defaultOutput !== "omarock" ? defaultOutput : ""
     else if (f.type === "pair" || f.type === "soloist") out[f.key] = ""
   })
   return out
@@ -201,9 +197,8 @@ function problem(field, value, known, live) {
   var set = known[field.key] === true || (typeof known[field.key] === "string" && known[field.key] !== "")
   if (field.type === "check") return field.required && value !== true ? "Needs " + field.needs : ""
   if (field.type === "soloist") return live && live.kind === "ok" ? "" : live && live.kind === "bad" ? live.text : "Needs " + field.needs
-  if (field.type === "mac" || field.type === "output") {
+  if (field.type === "mac") {
     if (String(value || "").trim() === "") return field.required ? "Needs " + field.needs : ""
-    if (field.type === "output") return ""
     return !live || live.kind === "checking" ? "Checking the bridge…" : live.kind === "ok" ? "" : live.text
   }
   // The pairing code: paired (or a token the bridge takes) is done; a code
@@ -263,14 +258,13 @@ function writes(piece, values, known) {
   return out
 }
 
-// ./install's words after the piece: --yes or --no for each switch, the output.
+// ./install's words after the piece: --yes or --no for each switch.
 function args(piece, values) {
   values = values || {}
   var out = []
   fields(piece).forEach(function(f) {
     if (!f.arg) return
     if (f.type === "check") out.push(values[f.key] === true ? "--yes" : "--no", f.arg)
-    else if (f.type === "output" && values[f.key]) out.push("--output", String(values[f.key]))
   })
   return out
 }
@@ -400,27 +394,10 @@ function macLabel(m) {
   return m.name + "  ·  " + m.address + (m.via === "tailnet" ? "  (Tailscale)" : m.via === "network" ? "  (this network)" : "")
 }
 
-// PipeWire's outputs from `pactl -f json list sinks`, as ./install offers
-// them: by their names for people, the node's name added to tell two alike
-// apart; none without a name for people, and not omarock's own.
-function outputList(text) {
-  var sinks
-  try { sinks = JSON.parse(text) } catch (e) { return [] }
-  if (!Array.isArray(sinks)) return []
-  var list = sinks.filter(function(s) {
-    return s && s.name && s.name !== "omarock" && s.description && s.description !== "(null)"
-  }).map(function(s) { return { name: s.name, description: s.description } })
-  var seen = {}
-  list.forEach(function(o) { seen[o.description] = (seen[o.description] || 0) + 1 })
-  return list.map(function(o) {
-    return { name: o.name, label: seen[o.description] > 1 ? o.description + " (" + o.name + ")" : o.description }
-  })
-}
-
 if (typeof module !== "undefined") {
   module.exports = { pages: pages, REDIRECT: REDIRECT, title: title, fields: fields, bridgeUrl: bridgeUrl, initial: initial,
     problem: problem, blocker: blocker, writes: writes, args: args, pairDigits: pairDigits, pairState: pairState,
     soloistState: soloistState, SOLOIST_PAGE: SOLOIST_PAGE,
     tailnetMacs: tailnetMacs, bonjourMacs: bonjourMacs, unescapeAvahi: unescapeAvahi, macList: macList, macLabel: macLabel,
-    outputList: outputList, signInOk: signInOk }
+    signInOk: signInOk }
 }

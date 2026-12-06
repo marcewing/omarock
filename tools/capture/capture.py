@@ -83,7 +83,7 @@ def prepare(work):
     shutil.copy(THEME, theme / "colors.toml")
     # Stand-ins first on the panel's PATH: a systemctl that reaches no real
     # services, a terminal that plays a setup out without ./install, and a
-    # tailnet, bridges on the network and PipeWire outputs for the setup windows.
+    # tailnet and bridges on the network for the setup windows.
     fakes = work / "bin"
     fakes.mkdir()
     (fakes / "systemctl").symlink_to(TOOLS / "fake-systemctl")
@@ -92,7 +92,6 @@ def prepare(work):
     (fakes / "avahi-browse").symlink_to(TOOLS / "fake-avahi-browse")
     # Never the real avahi: .local names as the test HOME's .fake-hosts says.
     (fakes / "busctl").symlink_to(TOOLS / "fake-busctl")
-    (fakes / "pactl").symlink_to(TOOLS / "fake-pactl")
     # Never the real compositor: hyprctl only logs, and lists no windows.
     (fakes / "hyprctl").symlink_to(TOOLS / "fake-hyprctl")
     # Never a real machine: nothing here uses ssh or scp (pairing replaced
@@ -7060,8 +7059,8 @@ def services_scenario(host, failures):
     from its switch alone (the release review): a source switched off says
     its services are stopped only when none runs or starts with the session,
     and otherwise needs you (a Fix… and a dot). The sound output says it
-    plays only into its output only when mpd plays into the bus alone, the
-    bus and its guard run, and the bus is aimed at the output pinned."""
+    carries everything omarock plays only when mpd plays into the bus alone
+    and the bus runs."""
     home = Path(host.env["HOME"])
     fake_units = home / ".fake-systemd"
     share, config = home / ".local/share/omarock/audio", home / ".config/omarock"
@@ -7099,21 +7098,17 @@ def services_scenario(host, failures):
               and "spotify" not in host.state()["needsYou"],
               "switched off, its services stopped: says so, nothing needed: " + repr(sp["text"]), failures)
 
-        # The sound output, set up, step by step to playing only into its output.
+        # The sound output, set up, step by step to carrying all of omarock's sound.
         share.mkdir(parents=True, exist_ok=True)
         (share / "INSTALLED").write_text("harness\n")
-        (share / "omarock-bus.conf").write_text('target.object = "alsa_output.test-speakers"\n')
-        (config / "audio-output").write_text("alsa_output.test-speakers\n")
+        (share / "omarock-bus.conf").write_text("# the harness's bus\n")
         mpd_conf.parent.mkdir(parents=True, exist_ok=True)
         mpd_conf.write_text('audio_output {\n    type "alsa"\n}\n')
         steps = [
             ("mpd doesn't play into", lambda: mpd_conf.write_text(
                 'audio_output {\n    type "pipewire"\n    name "omarock"\n    target "omarock"\n}\n')),
-            ("omarock-guard isn't running", lambda: (fake_units / "omarock-guard").touch()),
             ("bus isn't running", lambda: (fake_units / "omarock-bus").touch()),
-            (None, lambda: (config / "audio-output").write_text("alsa_output.test-headphones\n")),
-            ("aimed at another output", lambda: (config / "audio-output").write_text("alsa_output.test-speakers\n")),
-            ("Plays only into", None)]
+            ("Everything omarock plays", None)]
         seen = []
         for wanted, then in steps:
             settings_again()
@@ -7123,7 +7118,7 @@ def services_scenario(host, failures):
             else:
                 n = note("sound", lambda n: wanted in n["text"], wanted)
                 seen.append(n["text"])
-                fine = wanted == "Plays only into"
+                fine = wanted == "Everything omarock plays"
                 check(wanted in n["text"] and n["kind"] == ("ok" if fine else "bad")
                       and (("sound" in host.state()["needsYou"]) != fine)
                       and (("soundUpdate:action:Fix…" in host.state()["settingKinds"]) != fine),
@@ -7131,9 +7126,8 @@ def services_scenario(host, failures):
             if then: then()
     finally:
         for name in ("omarock-spotify", "omarock-soloist", "omarock-sxm"): (fake_units / name).touch()
-        for name in ("omarock-bus", "omarock-guard"): (fake_units / name).unlink(missing_ok=True)
+        (fake_units / "omarock-bus").unlink(missing_ok=True)
         shutil.rmtree(share, ignore_errors=True)
-        (config / "audio-output").unlink(missing_ok=True)
         mpd_conf.unlink(missing_ok=True)
         host.call("settings", "{}")
         host.call("close")
@@ -7387,8 +7381,8 @@ def setup_scenario(host, output, failures):
     wait_for(lambda: "siriusXM:boolean" in host.state()["settingKinds"], "SiriusXM set up")
     check(host.state()["settingNotes"]["siriusXM"]["kind"] != "bad", "set up again, it carries on", failures)
 
-    # The sound output: picked in its window, then a line saying where it
-    # plays, then removed again. Hyprland tiles its window this time (as it
+    # The sound output: its window (nothing to pick: the bus plays into the
+    # default output), then a line saying what it does, then removed again. Hyprland tiles its window this time (as it
     # did once on the laptop): a moment later it's floated and centered.
     tiled, hyprctl_log = home / ".fake-hypr-tiled", home / "hyprctl.log"
     tiled.write_text(f"omarock: Set up omarock's sound output\torg.quickshell\t{BRIDGE['qs_pid']}\n")
@@ -7401,25 +7395,17 @@ def setup_scenario(host, output, failures):
     rule = next((l for l in hyprctl_log.read_text().splitlines() if l.startswith("eval ")), "")
     check("hl.window_rule({ match = { class = \"^org.quickshell$\", title = \"^omarock(: Set up .*| keys)$\" }, float = true, center = true })" in rule,
           "before a setup window shows, Hyprland is given a rule that floats it, centered", failures)
-    wait_for(lambda: window()["outputs"], "the outputs")
     w = window()
-    check(w["outputs"] == ["alsa_output.test-speakers", "alsa_output.test-headphones"]
-          and w["values"]["output"] == "alsa_output.test-speakers" and w["canStart"],
-          "the sound output's window lists the outputs (not omarock's own), the default picked", failures)
-    host.call("setupClick", "setupOutput:alsa_output.test-headphones")
-    check(window()["values"]["output"] == "alsa_output.test-headphones", "a click picks another", failures)
-    host.call("setupFocus", "setupOutput:alsa_output.test-speakers")
-    host.call("press", "Return")
-    check(window()["values"]["output"] == "alsa_output.test-speakers", "so does Enter on one, from the keys", failures)
+    check(w["values"] == {} and w["canStart"], f"the sound output's window has nothing to pick, and can start: {w['values']}", failures)
     host.call("grabSetupWindow", str(output / "setup-sound.png"))
     host.call("setupClick", "setupStart")
-    wait_for(lambda: launched().endswith("/install' sound --output alsa_output.test-speakers"), "the sound output's setup")
-    check(True, "Start setup: ./install sound --output (the one picked)", failures)
+    wait_for(lambda: launched().endswith("/install' sound"), "the sound output's setup")
+    check(True, "Start setup: ./install sound, with no output named", failures)
     open_settings()
     finished()
     wait_for(lambda: "sound:info" in host.state()["settingKinds"], "its line")
-    check("alsa_output.test-speakers" in host.state()["settingNotes"]["sound"]["text"] and "soundRemove" in host.state()["settingsAllRows"],
-          "the sound output set up: a line saying where it plays, and Remove: " + host.state()["settingNotes"]["sound"]["text"], failures)
+    check("Everything omarock plays" in host.state()["settingNotes"]["sound"]["text"] and "soundRemove" in host.state()["settingsAllRows"],
+          "the sound output set up: a line saying what it does, and Remove: " + host.state()["settingNotes"]["sound"]["text"], failures)
     host.grab(output / "compact-settings-sound.png")
     press_row("soundRemove")
     open_settings()
@@ -7620,17 +7606,13 @@ def setup_scenario(host, output, failures):
         if data is None: f.unlink(missing_ok=True)
         else: f.write_bytes(data)
 
-    # Cancel, or Esc in a field: the window closes, nothing runs, and what
-    # was picked is forgotten.
+    # Cancel, or Esc: the window closes, and nothing runs.
     runs = launched()
     open_window("sound", "sound")
-    wait_for(lambda: window()["outputs"], "the outputs")
-    host.call("setupClick", "setupOutput:alsa_output.test-headphones")
     host.call("setupClick", "setupCancel")
     wait_for(lambda: not window()["open"], "canceled")
     open_window("sound", "sound")
-    wait_for(lambda: window()["values"]["output"] == "alsa_output.test-speakers", "the default again")
-    check(launched() == runs, "Cancel closes the window and runs nothing; opened again, it starts afresh", failures)
+    check(launched() == runs, "Cancel closes the window and runs nothing", failures)
     host.call("activateSetupWindow")
     host.call("press", "Escape")
     wait_for(lambda: not window()["open"], "Esc")
@@ -8372,7 +8354,7 @@ def bounded_scenario(host, failures):
 def start_private_pipewire(env, runtime):
     """A PipeWire of the harness's own (its private runtime directory, so
     never the real one): no device monitors, one silent output standing in for
-    your speakers, and omarock's bus pinned to it, as omarock-bus.service runs it. For
+    your speakers, and omarock's bus playing into it, as omarock-bus.service runs it. For
     --bus: Quickshell finds the "omarock" node there."""
     home = Path(env["HOME"])
     wp = home / ".config/wireplumber/wireplumber.conf.d"
@@ -8393,10 +8375,8 @@ def start_private_pipewire(env, runtime):
                     '{ factory.name = support.null-audio-sink node.name = "alsa_output.test-speakers"'
                     ' node.description = "FAKE speakers" media.class = Audio/Sink audio.position = [ FL FR ]'
                     ' object.linger = true priority.session = 1000 }'], env=pw_env, capture_output=True, timeout=10)
-    # As tools/install-audio installs it: pinned to the (fake) speakers.
-    bus_conf = home / "omarock-bus.conf"
-    bus_conf.write_text((ROOT / "audio/omarock-bus.conf").read_text().replace("@OUTPUT@", "alsa_output.test-speakers"))
-    procs.append(subprocess.Popen(["pipewire", "-c", str(bus_conf)], env=pw_env,
+    # As omarock-bus.service runs it: it plays into the default, the (fake) speakers.
+    procs.append(subprocess.Popen(["pipewire", "-c", str(ROOT / "audio/omarock-bus.conf")], env=pw_env,
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
     wait_for(lambda: '"omarock"' in subprocess.run(["pw-dump"], env=pw_env, capture_output=True, text=True).stdout,
              "omarock's bus in the private pipewire")

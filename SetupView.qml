@@ -35,14 +35,11 @@ Rectangle {
   // This machine's name, which Spotify's apps list for the pairing.
   property string host: ""
   // The Macs found, on the tailnet and on this network (Setup.macList:
-  // [{ address, name, via }]), PipeWire's outputs [{ name, label }] and the
-  // default one: read for the pieces that ask.
+  // [{ address, name, via }]): read for the piece that asks.
   property var macs: []
   // The Mac picked for you (the only one found), so a better way to it
   // arriving later (its tailnet address) can take its place.
   property string autoMac: ""
-  property var outputs: []
-  property string defaultOutput: ""
   // The panel's word once Start setup is pressed: saving, or why it couldn't.
   property string notice: ""
   // A paste a field turned down, for a few seconds (GuardedField.refusal).
@@ -97,7 +94,7 @@ Rectangle {
     root.tokenSaved = false
     root.tokenFor = {}
     root.refused = {}
-    root.values = Setup.initial(root.piece, root.known, root.defaultOutput)
+    root.values = Setup.initial(root.piece, root.known)
     root.touched = {}
     root.live = {}
     root.notice = ""
@@ -110,10 +107,9 @@ Rectangle {
     Qt.callLater(root.focusFirst)
   }
 
-  // What's set already, or the outputs, arriving: into the fields not
-  // changed by hand.
+  // What's set already arriving: into the fields not changed by hand.
   function fill() {
-    var start = Setup.initial(root.piece, root.known, root.defaultOutput)
+    var start = Setup.initial(root.piece, root.known)
     var out = Object.assign({}, root.values)
     var changed = false
     for (var key in start) {
@@ -131,7 +127,6 @@ Rectangle {
     root.checkSoon()
   }
   onKnownChanged: root.fill()
-  onDefaultOutputChanged: root.fill()
   // The Macs arriving: one Mac found is likely the one, by its first way
   // (the tailnet's, when it's on both), until another Mac turns up; an
   // address set already that isn't one of them is typed.
@@ -703,33 +698,6 @@ Rectangle {
                   root.otherMac = true
                   Qt.callLater(function() { editor.forceActiveFocus() })
                 }
-              }
-
-              // PipeWire's outputs: one is picked.
-              Repeater {
-                model: field.f.type === "output" ? root.outputs : []
-
-                Button {
-                  required property var modelData
-                  objectName: "setupOutput:" + modelData.name
-                  width: Math.min(field.width, Style.space(480))
-                  leftAlign: true
-                  text: modelData.label
-                  selected: field.value === modelData.name
-                  bordered: true
-                  focusable: true
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  onClicked: root.setValue(field.f.key, modelData.name)
-                }
-              }
-              Text {
-                visible: field.f.type === "output" && root.outputs.length === 0
-                textFormat: Text.PlainText
-                text: "✗ PipeWire lists no outputs"
-                color: Commons.Color.urgent
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
               }
 
               // A line or a secret, or the Mac's address typed. A secret

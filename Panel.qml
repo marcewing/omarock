@@ -391,17 +391,14 @@ Panel {
     if (!state || !state.units || settingWriter.running || sourceSwitcher.running || sourceSwitcher.queue.length > 0) return null
     return Object.keys(state.units).some(function(u) { return state.units[u].active || state.units[u].enabled })
   }
-  // What keeps omarock's sound output from playing only into the output it
-  // was set up with (omarock-sources' checks, as tools/omarock-doctor's), or
-  // "": mpd not into the bus alone, the guard or the bus stopped, the bus
-  // aimed elsewhere than the output pinned.
+  // What keeps omarock's sound output from carrying all of omarock's sound
+  // (omarock-sources' checks, as tools/omarock-doctor's), or "": mpd not into
+  // the bus alone, the bus stopped.
   function soundProblem(so) {
     var units = so.units || {}
     function stopped(u) { return !!units[u] && !units[u].active }
     return so.mpd === false ? "mpd doesn't play into omarock's bus alone, so it plays wherever mpd.conf says"
-      : stopped("omarock-guard") ? "omarock-guard isn't running, so a link made by hand to another output isn't cut"
       : stopped("omarock-bus") ? "omarock's bus isn't running, so nothing omarock plays is heard"
-      : so.pinned === false ? "The bus is aimed at another output than the one picked, so omarock-guard keeps it silent"
       : ""
   }
   // What each source needs from you (a Fix or an Update in the settings),
@@ -453,7 +450,6 @@ Panel {
         : state.attention !== "" ? note(state.attention, "bad") : !on ? note(off) : fine)
     }
     var src = root.sourcesState || {}
-    var output = src.sound ? src.sound.output : ""
     return {
       localSetUp: flowNote("local", states.local.setUp) || note(""),
       radio: !root.radioEnabled ? note("Off")
@@ -478,7 +474,7 @@ Panel {
         "Off: it's gone from the panel. The bridge's address and token are kept.",
         !apple.healthKnown ? note("Checking…") : note("The bridge at " + root.appleBridge + " answers", "ok")),
       sound: sourceNote("sound", states.sound, true, "",
-        note(output !== "" ? "Plays only into " + client.outputDescription(output) : "Plays only into the output it was set up with", "ok")),
+        note("Everything omarock plays, with one volume: into your default output, or where you move it", "ok")),
       spotifyLogin: !root.spotifyEnabled ? note("")
         : !spotify.reachable ? note("omarock-spotify isn't running", "bad")
         : !states.spotify.signedIn ? note("Not signed in yet", "bad")
@@ -3418,7 +3414,7 @@ Panel {
 
   // A piece's setup or removal (./install PIECE, ./install --remove PIECE)
   // in a terminal, as Omarchy runs its own installs, with the setup window's
-  // choices after the piece (--yes terms, --output NAME). The panel closes,
+  // choices after the piece (--yes terms, --no mpris). The panel closes,
   // so the terminal has the keyboard, and follows the run in setup.json
   // (tools/omarock-sources) until it ends.
   readonly property string setupTerminal: "omarchy-launch-floating-terminal-with-presentation"
@@ -5555,8 +5551,6 @@ Panel {
     root.accounts = ({})
     accountReader.running = true
     setupView.macs = []
-    setupView.outputs = []
-    setupView.defaultOutput = ""
     setupView.piece = piece
     setupView.reset()
     root.tailnetFound = []
@@ -5565,7 +5559,6 @@ Panel {
       tailnetReader.running = true
       networkReader.running = true
     }
-    if (piece === "sound") outputsReader.running = true
     root.close()
     if (!setupFloat.visible) {
       setupFloat.resizable = false
@@ -5790,25 +5783,6 @@ Panel {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: if (setupView.piece === "spotify") setupView.setLive("soloistDownload", Setup.soloistState(text))
-    }
-  }
-
-  // PipeWire's outputs and the default one, for the sound output's setup
-  // window: the default on the first line, then the outputs as JSON. Any
-  // program can make an output, and name it.
-  Job {
-    id: outputsReader
-    deadline: 8000
-    command: ["timeout", "-k", "1", "6", "sh", "-c", "printf '%s\\n' \"$(pactl get-default-sink 2>/dev/null | head -c 4096)\"; pactl -f json list sinks 2>/dev/null | head -c \"$1\"",
-      "sh", String(root.listBytes)]
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: {
-        var at = text.indexOf("\n")
-        var sinks = at < 0 ? "" : text.slice(at + 1)
-        setupView.outputs = Reply.check(sinks, root.listBytes) === "" ? Setup.outputList(sinks) : []
-        setupView.defaultOutput = at < 0 ? "" : text.slice(0, at).trim()
-      }
     }
   }
 

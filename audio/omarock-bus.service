@@ -2,7 +2,7 @@
 # filter-chain.service runs one. Installed by tools/install-audio, from a
 # commit, into ~/.local/share/omarock/audio/ (never the working tree).
 [Unit]
-Description=omarock's audio bus: one pinned way out for omarock's sound
+Description=omarock's audio bus: all of omarock's sound, with one volume
 After=pipewire.service pipewire-session-manager.service
 BindsTo=pipewire.service
 

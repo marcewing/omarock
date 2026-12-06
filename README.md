@@ -308,8 +308,8 @@ by hand:
   page, and omarock installs it from your Downloads folder.
 - **Apple Music:** [apple-bridge/README.md](apple-bridge/README.md)
 - **SiriusXM:** [sxm/README.md](sxm/README.md)
-- **omarock's sound output** (one volume, and one pinned output, for
-  everything): [audio/README.md](audio/README.md)
+- **omarock's sound output** (one volume for everything omarock plays):
+  [audio/README.md](audio/README.md)
 
 ### Updating, and removing
 

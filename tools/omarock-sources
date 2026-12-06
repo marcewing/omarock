@@ -6,8 +6,8 @@
 #   omarock-sources state          JSON: each piece set up or not, each of its
 #                                  services running and starting with the
 #                                  session or not, up to date with this clone,
-#                                  the sound output's checks (mpd plays into
-#                                  the bus alone, its output the one pinned),
+#                                  the sound output's check (mpd plays into
+#                                  the bus alone),
 #                                  and how the last ./install run went
 #   omarock-sources stop SOURCE    a source switched off: its services stop, and
 #                                  don't start with the session; its accounts
@@ -39,7 +39,7 @@ installs() {  # DIR: its files that get installed
   case $1 in
     spotify) echo omarock-spotify.py soloist_ws.py spotify_web.py spotify_mpris.py omarock-soloist-shim.c omarock-soloist.service omarock-spotify.service ;;
     sxm) echo omarock-sxm.py omarock-sxm.service requirements.txt ;;
-    audio) echo omarock-bus.conf omarock-guard.py omarock-players.conf omarock-bus.service omarock-guard.service ;;
+    audio) echo omarock-bus.conf omarock-players.conf omarock-bus.service ;;
     radio) echo omarock-radio.py omarock-radio.service tools/omarock-art ;;
   esac
 }
@@ -81,7 +81,6 @@ soloist() {
 }
 
 apple_set_up() { [[ -s $config/apple.json || -s $config/bridge-token ]]; }
-bus_output() { grep -o 'target.object = "[^"]*"' "$share/audio/omarock-bus.conf" 2>/dev/null | cut -d'"' -f2; }
 # mpd plays into the bus alone: mpd.conf (where ./install finds it) has one
 # audio_output, omarock's, aimed at the bus.
 mpd_into_bus() {
@@ -94,15 +93,6 @@ mpd_into_bus() {
   done
   return 1
 }
-# The bus's output is the one tools/install-audio pinned it to (its record):
-# otherwise omarock-guard keeps the bus silent. A bus installed before the
-# record goes by its own word.
-pinned() {
-  local pin
-  pin=$(cat "$config/audio-output" 2>/dev/null) || return 0
-  [[ -z $pin || $pin == "$(bus_output)" ]]
-}
-
 # When process PID started (clock ticks after boot, field 22 of its stat):
 # with its pid, that names the process, not a later one given the same pid.
 proc_started() { local s; s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1; s=${s##*) }; set -- $s; echo "${20}"; }
@@ -132,10 +122,9 @@ case ${1:-} in
       --argjson sxmOn "$(bool enabled omarock-sxm)" \
       --argjson apple "$(bool apple_set_up)" \
       --argjson bus "$(bool test -f "$share/audio/omarock-bus.conf")" --argjson busCurrent "$(bool up_to_date audio)" \
-      --arg output "$(bus_output)" \
       --argjson spotifyUnits "$(units omarock-soloist omarock-spotify)" --argjson sxmUnits "$(units omarock-sxm)" \
-      --argjson soundUnits "$(units omarock-bus omarock-guard)" \
-      --argjson mpdIntoBus "$(bool mpd_into_bus)" --argjson pinned "$(bool pinned)" \
+      --argjson soundUnits "$(units omarock-bus)" \
+      --argjson mpdIntoBus "$(bool mpd_into_bus)" \
       --argjson radio "$(bool test -f "$units/omarock-radio.service")" --argjson radioCurrent "$(bool up_to_date radio)" \
       --argjson radioUnits "$(units omarock-radio)" \
       'input as $flow | input as $soloist | {
@@ -144,7 +133,7 @@ case ${1:-} in
           soloistDays: $soloist.days, soloist: $soloist },
         siriusxm: { setUp: $sxm, upToDate: $sxmCurrent, running: $sxmOn, units: $sxmUnits },
         "apple-music": { setUp: $apple },
-        sound: { setUp: $bus, upToDate: $busCurrent, output: $output, units: $soundUnits, mpd: $mpdIntoBus, pinned: $pinned },
+        sound: { setUp: $bus, upToDate: $busCurrent, units: $soundUnits, mpd: $mpdIntoBus },
         radio: { setUp: $radio, upToDate: $radioCurrent, units: $radioUnits },
         flow: $flow }'
     ;;

@@ -167,7 +167,6 @@ ShellRoot {
     return { open: true, piece: v.piece, title: w.title, values: values, notes: notes, blocker: v.blocker,
       canStart: v.canStart, notice: v.notice, busy: v.busy, otherMac: v.otherMac,
       macs: v.macs.map(function(m) { return m.name + " " + m.address }), macWays: v.macs.map(function(m) { return m.via || "" }),
-      outputs: v.outputs.map(function(o) { return o.name }),
       resizable: w.minimumSize.width < w.maximumSize.width, footer: host.findNamed(v, "setupFooter").text, args: v.startArgs }
   }
 

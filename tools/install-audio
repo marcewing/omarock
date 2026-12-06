@@ -1,53 +1,30 @@
 #!/bin/bash
 # install-audio: install omarock's audio bus from a commit (default HEAD) as
-# copies, never running from the working tree: the bus's pin is the
-# radio-safety guard, and a checkout or a half-done edit mustn't change it on
-# the next restart. See audio/README.md.
+# copies, never running from the working tree: a checkout or a half-done edit
+# mustn't change it on the next restart. See audio/README.md.
 #
-#   tools/install-audio [--output NAME] [COMMIT]          install, and reload systemd
-#   tools/install-audio --start [--output NAME] [COMMIT]  ... then enable and (re)start the bus and guard
+#   tools/install-audio [COMMIT]          install, and reload systemd
+#   tools/install-audio --start [COMMIT]  ... then enable and (re)start the bus
 #
-# NAME is the output the bus plays into, and only into: a PipeWire sink's
-# node name (`pactl list sinks short`, second column). It's kept in
-# ~/.config/omarock/audio-output, so later installs need no --output, and the
-# device it is now (the port it's plugged into, its serial number) in
-# audio-output-device.json: the guard lets the bus play into that device
-# alone, whatever else gets the output's name. So the output has to be
-# connected the first time. Both are written last, once everything else is
-# in place: a run that stops before then leaves them as they were.
+# The bus plays into your default output, like any app, and can be moved to
+# another (audio/README.md). Earlier versions pinned it to one output, kept in
+# ~/.config/omarock/audio-output and audio-output-device.json, and ran
+# omarock-guard to hold it there: an install takes those out.
 #
-# Into ~/.local/share/omarock/audio/: omarock-bus.conf, omarock-guard.py and
-# INSTALLED (the commit). ~/.config/pipewire/client.conf.d/50-omarock-players.conf
-# and the two units in ~/.config/systemd/user/.
+# Into ~/.local/share/omarock/audio/: omarock-bus.conf and INSTALLED (the
+# commit). ~/.config/pipewire/client.conf.d/50-omarock-players.conf and
+# omarock-bus.service in ~/.config/systemd/user/.
 set -euo pipefail
-# matches ARGS…: grep ARGS >/dev/null, for "… | matches PATTERN". It reads to the end:
-# grep -q stops at the first match, and the command writing into it, cut off, then
-# fails the whole pipe (pipefail).
-matches() { grep "$@" >/dev/null; }
 # What it writes is yours alone: folders 700, files 600.
 umask 077
 start=false
-output=""
 while [[ ${1:-} == --* ]]; do
   case $1 in
     --start) start=true; shift ;;
-    --output) output=${2:?--output needs a sink name}; shift 2 ;;
+    --output) echo "install-audio: omarock no longer picks an output: the bus plays into your default output, and can be moved like any app's (audio/README.md)" >&2; exit 2 ;;
     *) echo "install-audio: unknown option $1" >&2; exit 2 ;;
   esac
 done
-saved=$HOME/.config/omarock/audio-output
-device=$HOME/.config/omarock/audio-output-device.json
-if [[ -z $output && -s $saved ]]; then output=$(<"$saved"); fi
-if [[ -z $output ]]; then
-  echo "install-audio: which output should omarock play into? Run again with --output NAME, one of:" >&2
-  # Only the names it takes: one with control characters in it isn't shown.
-  pactl list sinks short 2>/dev/null | awk '$2 ~ /^[A-Za-z0-9._:-]+$/ {print "  " $2}' >&2
-  exit 2
-fi
-if [[ ! $output =~ ^[A-Za-z0-9._:-]+$ ]]; then
-  echo "install-audio: that doesn't look like a sink's node name (letters, digits and . _ : - only)" >&2
-  exit 2
-fi
 repo=$(cd "$(dirname "$0")/.." && pwd)
 commit=$(git -C "$repo" rev-parse --verify "${1:-HEAD}^{commit}")
 if ! git -C "$repo" diff --quiet "$commit" -- audio/; then
@@ -57,58 +34,39 @@ dest=$HOME/.local/share/omarock/audio
 units=$HOME/.config/systemd/user
 client=$HOME/.config/pipewire/client.conf.d
 show() { git -C "$repo" show "$commit:audio/$1"; }
-# A running bus plays into the output it started with until it restarts, and
-# the guard would hold it to a new one it isn't playing into.
-playing=$(grep -o 'target.object = "[^"]*"' "$dest/omarock-bus.conf" 2>/dev/null | cut -d'"' -f2 || true)
-if ! $start && [[ -n $playing && $output != "$playing" ]] && systemctl --user is-active --quiet omarock-bus 2>/dev/null; then
-  echo "install-audio: omarock-bus is playing into $playing: to change its output, run this again with --start; nothing installed" >&2
-  exit 2
-fi
-# Which device the output is now, read by the commit's guard (as it judges),
-# else, with the output away, the device it was last time. A guard from
-# before it knew devices goes by the name alone, and keeps no record.
-code=0 ident=""
-if show omarock-guard.py | matches -e '--identify'; then
-  ident=$(show omarock-guard.py | python3 -I - --identify "$output") || code=$?
-fi
-if ((code == 3)) && jq -e --arg name "$output" '.name == $name' "$device" >/dev/null 2>&1; then
-  ident=$(<"$device")
-  echo "note: $output isn't connected now; the bus will wait for it, silent" >&2
-elif ((code == 3)); then
-  echo "install-audio: $output isn't connected now, so omarock can't tell which device it is: connect it, then run this again; nothing installed" >&2
-  exit 1
-elif ((code != 0)); then
-  echo "install-audio: couldn't tell which device $output is; nothing installed" >&2
-  exit 1
-fi
 install -d "$units" "$client"
-install -d -m 700 "$(dirname "$dest")" "$dest" "$(dirname "$saved")"
-bus_conf=$(show omarock-bus.conf | sed "s|@OUTPUT@|$output|")
-if grep -q "@OUTPUT@" <<<"$bus_conf" || ! grep -q "target.object = \"$output\"" <<<"$bus_conf"; then
-  echo "install-audio: couldn't pin the bus to $output; nothing installed" >&2
-  exit 1
-fi
+install -d -m 700 "$(dirname "$dest")" "$dest"
 # Only what's omarock's is replaced (tools/omarock-files), never through a
 # link: the bus's files in omarock's own folder (yours, 700), the units and
 # the players' config in place of earlier ones of omarock's (one of yours
 # with one of their names stays, and this stops), and the records.
 files=$repo/tools/omarock-files
-printf '%s\n' "$bus_conf" | "$files" own "$dest/omarock-bus.conf"
-show omarock-guard.py | "$files" own "$dest/omarock-guard.py" 700
+show omarock-bus.conf | "$files" own "$dest/omarock-bus.conf"
 show omarock-players.conf | "$files" unit "$client/50-omarock-players.conf"
 show omarock-bus.service | "$files" unit "$units/omarock-bus.service"
-show omarock-guard.service | "$files" unit "$units/omarock-guard.service"
 echo "$commit" | "$files" own "$dest/INSTALLED"
-# The records last, each whole.
-if [[ -n $ident ]]; then printf '%s\n' "$ident" | "$files" own "$device"; else rm -f -- "$device"; fi
-printf '%s\n' "$output" | "$files" own "$saved"
+# The pin and its guard, from earlier versions: the guard only if it's omarock's
+# (one of yours with its name stays, running), the records and the guard's
+# script in omarock's own folders.
+guard=$units/omarock-guard.service
+if [[ -e $guard || -L $guard ]]; then
+  systemctl --user daemon-reload
+  if why=$("$files" ours "$guard" 2>&1); then
+    systemctl --user disable --now omarock-guard 2>/dev/null || true
+    "$files" remove-unit "$guard"
+    echo "omarock-guard stopped and removed: the bus isn't pinned to one output anymore"
+  else
+    echo "note: left as it is: $why" >&2
+  fi
+fi
+rm -f -- "$dest/omarock-guard.py" "$HOME/.config/omarock/audio-output" "$HOME/.config/omarock/audio-output-device.json"
 systemctl --user daemon-reload
-echo "omarock audio bus installed from ${commit:0:7}, pinned to $output"
+echo "omarock audio bus installed from ${commit:0:7}: it plays into your default output"
 if $start; then
-  # What systemd loaded under each name is the unit just installed: not one
+  # What systemd loaded under its name is the unit just installed: not one
   # of the same name it reads first, nor changed by a drop-in.
-  "$files" loaded "$units/omarock-bus.service" "$units/omarock-guard.service"
-  systemctl --user enable omarock-bus omarock-guard
-  systemctl --user restart omarock-bus omarock-guard
-  systemctl --user --no-pager --lines=0 status omarock-bus omarock-guard | grep -E "^●|Active:"
+  "$files" loaded "$units/omarock-bus.service"
+  systemctl --user enable omarock-bus
+  systemctl --user restart omarock-bus
+  systemctl --user --no-pager --lines=0 status omarock-bus | grep -E "^●|Active:"
 fi

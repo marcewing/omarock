@@ -16,7 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 UNITS = ["spotify/omarock-soloist.service", "spotify/omarock-spotify.service", "sxm/omarock-sxm.service",
-         "radio/omarock-radio.service", "audio/omarock-bus.service", "audio/omarock-guard.service"]
+         "radio/omarock-radio.service", "audio/omarock-bus.service"]
 failures = []
 
 
@@ -57,8 +57,6 @@ def main():
         command = s.get("ExecStart", "").split()
         if command and re.search(r"/python3?$", command[0]):
             check(f"{name}: Python runs isolated (-I)", len(command) > 1 and command[1] == "-I", s.get("ExecStart"))
-        if name.endswith("omarock-guard.service"):
-            check(f"{name}: never more than 10 s away", most is not None and most <= 10, s.get("RestartMaxDelaySec"))
     if shutil.which("systemd-analyze"):
         r = subprocess.run(["systemd-analyze", "--user", "verify", "--man=no"] + [str(ROOT / n) for n in UNITS],
                            capture_output=True, text=True, timeout=60)

@@ -48,10 +48,9 @@ below.
   and firewall rules. Back a file up before editing it, and say what changed.
   Restarting the shell (`omarchy restart shell`) restarts every bar plugin: say
   so first.
-- **The audio output is the user's choice.** Ask which output omarock may play
-  into. Some machines have outputs that must never carry music, a radio
-  transmitter's audio interface, say. Never guess the output, and never change a
-  pinned one without the user.
+- **Where sound goes is the user's choice.** Don't move omarock's output,
+  change the default output or link streams by hand. Some machines have
+  outputs that must never carry music, and only the user knows which.
 - **Don't start music** to test something without asking.
 - **Use the installers.** `tools/install-audio`, `tools/install-spotify` and
   `tools/install-sxm` install from a commit; don't copy files into
@@ -115,17 +114,17 @@ below.
 ## 3. The audio bus (optional: omarock's sound output)
 
 Without it, mpd plays where its config says and Soloist into the default output,
-each with its own volume. With it, everything goes into one pinned output.
+each with its own volume. With it, everything goes into one output, "omarock",
+with one volume; that plays into the default output, and the user can move it
+like any app.
 
-1. Show the outputs (`pactl list sinks short`), and ask which one omarock should
-   use.
-2. `tools/install-audio --start --output NAME`.
-3. With the user's OK, back up mpd.conf, and replace its `audio_output` with the
+1. `tools/install-audio --start`.
+2. With the user's OK, back up mpd.conf, and replace its `audio_output` with the
    block in `audio/README.md`. Set a sensible volume first (`tools/omarock-volume 40`),
    since mpd's own volume goes to full, then restart mpd.
-4. **Check:** `pw-link -l` shows `mpd.omarock → omarock`, and `omarock.output` going
-   to the chosen output only.
-5. If Spotify is set up, restart Soloist (`systemctl --user restart omarock-soloist`):
+3. **Check:** `pw-link -l` shows `mpd.omarock → omarock`, and `omarock.output`
+   going to the default output (or where the user moved it).
+4. If Spotify is set up, restart Soloist (`systemctl --user restart omarock-soloist`):
    it picks its output as it starts. `./install sound` does all of this.
 
 ## 4. Spotify

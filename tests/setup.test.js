@@ -40,8 +40,7 @@ test("what's set already fills a line in; a secret starts empty", () => {
   assert.deepEqual(Setup.initial("spotify", known), { spotifyClient: known.spotifyClient, soloistKey: "", soloistDownload: "" })
   assert.deepEqual(Setup.initial("siriusxm", known), { sxmTerms: false, sxmUser: "me@example.com", sxmPassword: "" })
   assert.equal(Setup.initial("apple-music", known).appleMac, "http://100.64.0.10:8710")
-  assert.equal(Setup.initial("sound", {}, "alsa_output.speakers").output, "alsa_output.speakers")
-  assert.equal(Setup.initial("sound", {}, "omarock").output, "")
+  assert.deepEqual(Setup.initial("sound", {}), {})
 })
 
 test("the values saved first: what was typed, a line only if it changed", () => {
@@ -114,9 +113,10 @@ test("a Mac's address is the bridge's URL", () => {
   assert.equal(Setup.bridgeUrl(""), "")
 })
 
-test("the sound output: one has to be picked, and goes to ./install", () => {
-  assert.equal(Setup.blocker("sound", { output: "" }, {}), "Needs the output")
-  assert.deepEqual(Setup.args("sound", { output: "alsa_output.speakers" }), ["--output", "alsa_output.speakers"])
+test("the sound output: nothing to pick, and ./install sound with no output named", () => {
+  assert.equal(Setup.blocker("sound", {}, {}), "")
+  assert.deepEqual(Setup.args("sound", {}), [])
+  assert.deepEqual(Setup.fields("sound"), [])
 })
 
 test("the tailnet's Macs, from tailscale status", () => {
@@ -154,20 +154,6 @@ test("the Macs offered: by name, a Mac's tailnet address before its address on t
     "Studio Mac  ·  100.64.0.10  (Tailscale)",
     "Studio Mac  ·  Studio-Mac.local  (this network)"])
   assert.deepEqual(Setup.macList([], []), [])
-})
-
-test("the outputs, as ./install offers them", () => {
-  const sinks = JSON.stringify([
-    { name: "omarock", description: "omarock" },
-    { name: "alsa_output.a", description: "Speakers" },
-    { name: "alsa_output.b", description: "USB Audio" },
-    { name: "alsa_output.c", description: "USB Audio" },
-    { name: "alsa_output.d", description: "(null)" }])
-  assert.deepEqual(Setup.outputList(sinks), [
-    { name: "alsa_output.a", label: "Speakers" },
-    { name: "alsa_output.b", label: "USB Audio (alsa_output.b)" },
-    { name: "alsa_output.c", label: "USB Audio (alsa_output.c)" }])
-  assert.deepEqual(Setup.outputList(""), [])
 })
 
 test("the windows as Marc laid them out: no Tailscale link, no list of what the terminal does", () => {

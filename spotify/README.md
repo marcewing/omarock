@@ -5,7 +5,7 @@ Spotify plays on your machine through **Soloist**, Spotify's own headless player
 with the same API as the Apple Music bridge, so the panel treats both alike.
 Soloist plays into your default output, with its own volume, which omarock's
 knob sets. With omarock's sound output set up (the bus, `audio/`), it plays into
-that instead: one volume for everything, and only the output you pinned.
+that instead: one volume for everything omarock plays.
 
 ```
 omarock, omarock-sp ──► omarock-spotify (127.0.0.1:8730) ──► Soloist (127.0.0.1:8731)

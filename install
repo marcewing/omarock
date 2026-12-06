@@ -15,16 +15,15 @@
 #   ./install spotify          Spotify
 #   ./install siriusxm         SiriusXM
 #   ./install apple-music      Apple Music, from omarock's bridge on your Mac
-#   ./install sound            omarock's own sound output, optional: one volume,
-#                              and one output it never leaves
+#   ./install sound            omarock's own sound output, optional: one volume
+#                              for all of omarock's sound
 #   ./install radio            the radio's local stations and omarock-radio
 #   ./install --remove PIECE   take one of those off again, with its
 #                              accounts and keys
-#   ./install PIECE --yes NAME --no NAME --output NAME
+#   ./install PIECE --yes NAME --no NAME
 #                              questions answered ahead, as omarock's setup
-#                              window does: terms (SiriusXM's risk), mpris
-#                              (Apple Music's patched mpd-mpris), and the
-#                              output (the sound output's)
+#                              window does: terms (SiriusXM's risk) and mpris
+#                              (Apple Music's patched mpd-mpris)
 #   ./install --uninstall      take omarock off, a piece at a time, asking first
 #   ./install --help
 #
@@ -296,8 +295,7 @@ PY
 }
 # The settings to make once the plugin is on the bar: key -> JSON value.
 declare -A pending=()
-# Questions answered ahead (--yes NAME, --no NAME, --output NAME): name ->
-# yes, no, or the output.
+# Questions answered ahead (--yes NAME, --no NAME): name -> yes or no.
 declare -A preset=()
 
 manifest_version() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$1" 2>/dev/null; }
@@ -573,7 +571,7 @@ installs() {  # DIR: its files that get installed
   case $1 in
     spotify) echo omarock-spotify.py soloist_ws.py spotify_web.py spotify_mpris.py omarock-soloist-shim.c omarock-soloist.service omarock-spotify.service ;;
     sxm) echo omarock-sxm.py omarock-sxm.service requirements.txt ;;
-    audio) echo omarock-bus.conf omarock-guard.py omarock-players.conf omarock-bus.service omarock-guard.service ;;
+    audio) echo omarock-bus.conf omarock-players.conf omarock-bus.service ;;
     radio) echo omarock-radio.py omarock-radio.service tools/omarock-art ;;
   esac
 }
@@ -1199,63 +1197,22 @@ step_relay() {
 
 # ---- 4. The audio bus ----
 
-# An output's name for people ("Laptop Speakers"), else its node name.
-output_name() {
-  local desc
-  desc=$(pactl -f json list sinks 2>/dev/null | jq -r --arg n "$1" '.[] | select(.name == $n) | .description // empty' | head -1)
-  [[ -n $desc && $desc != "(null)" ]] && printable "$desc" || printable "$1"
-  echo
-}
-
 step_bus() {
   step "omarock's sound output"
-  local pin out default conf vol
+  local conf vol
   conf=$(mpd_conf)
   if [[ -f $share/audio/omarock-bus.conf ]]; then
-    pin=$(grep -o 'target.object = "[^"]*"' "$share/audio/omarock-bus.conf" | cut -d'"' -f2)
-    ok "installed, playing only into $(output_name "$pin")"
+    ok "installed"
     if ! up_to_date audio; then
-      # The same output: the one just shown, the bus's own.
-      [[ $pin =~ ^[A-Za-z0-9._:-]+$ ]] || pin=""
-      confirm "This clone has a newer version of it. Update it (same output)?" \
-        && run "$repo/tools/install-audio" --start ${pin:+--output "$pin"}
+      if [[ -e $units/omarock-guard.service || -s $config/audio-output ]]; then
+        explain "omarock no longer holds its sound to one output: once updated, it plays into your default output, like any app, and can be moved to another (Omarchy's audio output switch, pavucontrol). The output picked before, and omarock-guard, go."
+      fi
+      confirm "This clone has a newer version of it. Update it?" \
+        && run "$repo/tools/install-audio" --start
     fi
   else
-    explain "When set up, everything omarock plays (mpd, Spotify) goes into one output you pick, with one volume. It never moves to another output: if the selected output goes away, omarock waits, silent. (Inside, it's a PipeWire bus: audio/README.md.)"
-    explain "That matters if some outputs must never carry music: a radio transmitter's audio interface, say, or a TV in another room. Pick the output for your speakers or headphones."
-    default=$(pactl get-default-sink 2>/dev/null)
-    # Each output by its name for people. An output with none isn't one to
-    # pick; two with the same name say which is which. One whose node name
-    # install-audio wouldn't take (control characters in it, say) isn't
-    # offered, nor shown.
-    local name desc names=() descs=() args=() i
-    local -A seen=()
-    while IFS=$'\t' read -r name desc; do
-      desc=$(printable "$desc")
-      [[ $name == omarock || -z $name || -z $desc || $desc == "(null)" ]] && continue
-      [[ $name =~ ^[A-Za-z0-9._:-]+$ ]] || continue
-      names+=("$name") descs+=("$desc")
-      seen[$desc]=$((${seen[$desc]:-0} + 1))
-    done < <(pactl -f json list sinks 2>/dev/null | jq -r '.[] | [.name, (.description // "")] | @tsv')
-    for i in "${!names[@]}"; do
-      args+=("${names[i]}" "${descs[i]}$( ((${seen[${descs[i]}]} > 1)) && echo " (${names[i]})")")
-    done
-    if ((${#args[@]} == 0)); then bad "PipeWire lists no outputs."; return 1; fi
-    # Picked in the setup window, where Start setup was the go-ahead.
-    out=${preset[output]:-}
-    if [[ -n $out ]] && ! printf '%s\n' "${names[@]}" | matches -xF -- "$out"; then
-      bad "The output picked in the setup window isn't there now: $(printable "$out")"
-      out=""
-    fi
-    if [[ -n $out ]]; then
-      gap
-      answered "Which output should omarock play into?" "" "$(output_name "$out"), in the setup window"
-    else
-      out=$(choose "Which output should omarock play into?" "$default" "${args[@]}") || exit 1
-      [[ -n $out ]] || return 1
-      confirm "omarock will play only into $(output_name "$out"). Go on?" || return 1
-    fi
-    run "$repo/tools/install-audio" --start --output "$out" || return 1
+    explain "When set up, everything omarock plays (mpd, Spotify) goes into one output, \"omarock\", with one volume. It plays into your default output, like any app, and you can move it to another (Omarchy's audio output switch, pavucontrol). (Inside, it's a PipeWire bus: audio/README.md.)"
+    run "$repo/tools/install-audio" --start || return 1
   fi
 
   # mpd plays into the bus, with no volume of its own: the bus's is the volume.
@@ -1941,10 +1898,7 @@ setup_piece() {
   if [[ -n $key ]]; then
     printf '%s%s is enabled in omarock.%s\n' "$bold" "$single" "$reset"
   else
-    local pin
-    pin=$(cat "$config/audio-output" 2>/dev/null)
-    printf '%somarock'"'"'s sound output is set up: everything omarock plays goes into %s.%s\n' "$bold" \
-      "$([[ -n $pin ]] && output_name "$pin" || echo "the output you picked")" "$reset"
+    printf '%somarock'"'"'s sound output is set up: everything omarock plays goes into "omarock", with one volume.%s\n' "$bold" "$reset"
   fi
 }
 
@@ -2320,6 +2274,8 @@ un_bus() {
   local conf paths block=false back piece=${1:-} ours unitfiles
   conf=$(mpd_conf)
   grep -qE '^[[:space:]]*target[[:space:]]+"omarock"' "$conf" 2>/dev/null && block=true
+  # omarock-guard and the records: what an earlier version, which pinned the
+  # bus to one output, left.
   mapfile -t ours < <(own_units omarock-bus omarock-guard)
   mapfile -t unitfiles < <(unit_paths "${ours[@]}")
   mapfile -t paths < <(present "${unitfiles[@]}" "$share/audio" \
@@ -2330,7 +2286,7 @@ un_bus() {
   fi
   step "omarock's sound output"
   if [[ -n $piece ]]; then
-    explain "Without it, omarock plays wherever your default output is, and follows it when that changes. If some output must never carry music (a radio transmitter's audio interface, say), you should keep this enabled."
+    explain "Without it, mpd and Spotify each play into your default output on their own, each with its own volume."
   fi
   if $block; then
     back=$(mpd_conf_undo "$conf" show)
@@ -2521,14 +2477,12 @@ uninstall() {
   explain "This clone, $repo: delete it when you're done. On a Mac, the Apple Music bridge comes off with ./install --uninstall in its clone there (apple-bridge/README.md)."
 }
 
-# A piece's questions answered ahead: --yes NAME, --no NAME, --output NAME.
+# A piece's questions answered ahead: --yes NAME, --no NAME.
 presets() {
   while (($#)); do
     case $1 in
       --yes | --no) [[ -n ${2:-} ]] || { echo "install: $1 needs a name" >&2; exit 2; }
         preset[$2]=${1#--} ;;
-      --output) [[ -n ${2:-} ]] || { echo "install: --output needs an output's name" >&2; exit 2; }
-        preset[output]=$2 ;;
       *) echo "install: what's $1? (try --help)" >&2; exit 2 ;;
     esac
     shift 2
