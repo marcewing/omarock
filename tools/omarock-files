@@ -27,6 +27,9 @@
                                has loaded under its name: that very file, with
                                no drop-in changing it and no reload pending.
                                Before a unit omarock installed is started.
+  omarock-files remove-unit FILE…  each FILE, a unit or config of omarock's (as
+                               unit has them), deleted as remove deletes a
+                               drop-in; one of yours with its name stays.
   omarock-files remove FILE…   each FILE, a drop-in of omarock's, deleted: moved
                                aside first, and deleted only if what was moved
                                is omarock's (else put back). One of yours put
@@ -388,10 +391,12 @@ def dropin(path, data):
         os.close(dfd)
 
 
-def remove(path):
-    """path, a drop-in of omarock's, taken out: moved aside to a name no one
-    can know ahead, then looked at there, where nothing else can put a file
-    in its place; deleted if it's omarock's, else put back."""
+def remove(path, judge=None):
+    """path, a drop-in of omarock's (or what judge(fd) says is omarock's: a
+    unit), taken out: moved aside to a name no one can know ahead, then looked
+    at there, where nothing else can put a file in its place; deleted if it's
+    omarock's, else put back."""
+    judge = judge or omarocks
     folder, base = os.path.split(os.path.abspath(path))
     dfd = open_dir(folder, path)
     try:
@@ -409,7 +414,7 @@ def remove(path):
         try:
             fd = open_at(dfd, aside)
             try:
-                ours = omarocks(fd)
+                ours = judge(fd)
             finally:
                 os.close(fd)
         except OSError:
@@ -499,18 +504,18 @@ def private(paths, change):
 
 def main():
     if len(sys.argv) < 2 or sys.argv[1] not in ("replace", "create", "dropin", "unit", "own", "loaded", "remove",
-                                                "private", "open") \
+                                                "remove-unit", "private", "open") \
             or (sys.argv[1] in ("replace", "create", "dropin", "unit") and len(sys.argv) != 3) \
             or (sys.argv[1] == "own" and len(sys.argv) not in (3, 4)) \
             or (sys.argv[1] == "own" and len(sys.argv) == 4 and not re.fullmatch(r"[0-7]{3,4}", sys.argv[3])):
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2
     what, args = sys.argv[1], sys.argv[2:]
-    if what == "remove":
+    if what in ("remove", "remove-unit"):
         code = 0
         for path in args:
             try:
-                remove(path)
+                remove(path, unit_ours if what == "remove-unit" else None)
             except Refused as e:
                 print(e, file=sys.stderr)
                 code = max(code, e.code)

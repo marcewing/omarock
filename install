@@ -1981,6 +1981,34 @@ stop_units() {  # UNIT...: stop and disable those that are installed
   for u; do [[ -f $units/$u.service ]] && have+=("$u.service"); done
   ((${#have[@]} == 0)) || run systemctl --user disable --now "${have[@]}"
 }
+# own_units UNIT...: those whose unit file is omarock's, and is what systemd
+# has loaded under its name, unchanged by a drop-in (tools/omarock-files
+# loaded): the ones omarock may stop, disable and delete. A unit of yours with
+# one of their names, or one systemd reads first, is left as it is, and said
+# (on stderr: what's printed is the list).
+own_units() {
+  local u why have=()
+  for u; do [[ -e $units/$u.service || -L $units/$u.service ]] && have+=("$u"); done
+  ((${#have[@]} == 0)) && return 0
+  systemctl --user daemon-reload 2>/dev/null
+  for u in "${have[@]}"; do
+    if why=$("$repo/tools/omarock-files" loaded "$units/$u.service" 2>&1); then echo "$u"
+    else note "left as it is: $why" >&2; fi
+  done
+}
+# unit_paths UNIT...: their unit files.
+unit_paths() { local u; for u; do echo "$units/$u.service"; done; }
+# take_out PATH...: omarock's units and configs (tools/omarock-files
+# remove-unit: one of yours put in their place stays), and omarock's own
+# folders and files, the rest.
+take_out() {
+  local p mine=() rest=()
+  for p; do
+    if [[ $p == "$units"/*.service || $p == */client.conf.d/50-omarock-players.conf ]]; then mine+=("$p"); else rest+=("$p"); fi
+  done
+  ((${#mine[@]} == 0)) || run "$repo/tools/omarock-files" remove-unit "${mine[@]}"
+  ((${#rest[@]} == 0)) || run rm -rf -- "${rest[@]}"
+}
 mpd_back() {  # after a restart: mpd answers again
   local i
   for ((i = 0; i < 40; i++)); do mpc status >/dev/null 2>&1 && break; sleep 0.5; done
@@ -2013,7 +2041,10 @@ un_spotify() {
   local paths keys=() with=${1:-}
   close_pairing_rules
   [[ -n $with ]] && keys=("$config/spotify.json" "$config/soloist-key" "$config/spotify-token.json")
-  mapfile -t paths < <(present "$units/omarock-spotify.service" "$units/omarock-soloist.service" "$share/spotify" \
+  local ours unitfiles
+  mapfile -t ours < <(own_units omarock-spotify omarock-soloist)
+  mapfile -t unitfiles < <(unit_paths "${ours[@]}")
+  mapfile -t paths < <(present "${unitfiles[@]}" "$share/spotify" \
     "$HOME/.local/lib/omarock-soloist" "$HOME/.local/share/omarock-soloist" "$HOME/.cache/omarock-soloist" "${keys[@]}")
   if ((${#paths[@]} == 0)); then
     [[ -n $with ]] && { ok "Spotify isn't set up here"; set_setting spotify false; }
@@ -2027,8 +2058,8 @@ un_spotify() {
   fi
   listing "${paths[@]}"
   confirm "Remove Spotify$([[ -z $with ]] && echo "'s services")?" || { [[ -z $with ]]; return; }
-  stop_units omarock-spotify omarock-soloist
-  run rm -rf "${paths[@]}"
+  stop_units "${ours[@]}"
+  take_out "${paths[@]}"
   run systemctl --user daemon-reload
   [[ -n $with ]] && set_setting spotify false
   ok "Spotify is gone from this machine"
@@ -2041,7 +2072,10 @@ un_sxm() {
   local paths keys=() with=${1:-}
   # An editor's backup of the login holds it too.
   [[ -n $with ]] && keys=("$config/siriusxm.json" "$config/siriusxm.json~")
-  mapfile -t paths < <(present "$units/omarock-sxm.service" "$share/sxm" "$share/sxm-venv" "${keys[@]}")
+  local ours unitfiles
+  mapfile -t ours < <(own_units omarock-sxm)
+  mapfile -t unitfiles < <(unit_paths "${ours[@]}")
+  mapfile -t paths < <(present "${unitfiles[@]}" "$share/sxm" "$share/sxm-venv" "${keys[@]}")
   if ((${#paths[@]} == 0)); then
     [[ -n $with ]] && { ok "SiriusXM isn't set up here"; set_setting siriusXM false; }
     return 0
@@ -2054,8 +2088,8 @@ un_sxm() {
   fi
   listing "${paths[@]}"
   confirm "Remove $([[ -n $with ]] && echo SiriusXM || echo "the SiriusXM service")?" || { [[ -z $with ]]; return; }
-  stop_units omarock-sxm
-  run rm -rf "${paths[@]}"
+  stop_units "${ours[@]}"
+  take_out "${paths[@]}"
   run systemctl --user daemon-reload
   [[ -n $with ]] && set_setting siriusXM false
   ok "SiriusXM is gone from this machine"
@@ -2065,8 +2099,10 @@ un_sxm() {
 # omarock-radio, the relay mpd plays stations through. The favorites (mpd's
 # playlist "Radio") stay; without it the radio doesn't play.
 un_radio() {
-  local paths
-  mapfile -t paths < <(present "$units/omarock-radio.service" "$share/radio")
+  local paths ours unitfiles
+  mapfile -t ours < <(own_units omarock-radio)
+  mapfile -t unitfiles < <(unit_paths "${ours[@]}")
+  mapfile -t paths < <(present "${unitfiles[@]}" "$share/radio")
   if ((${#paths[@]} == 0)); then
     [[ -n ${1:-} ]] && { ok "omarock-radio isn't installed here"; set_setting radio false; }
     return 0
@@ -2075,8 +2111,8 @@ un_radio() {
   explain "This stops omarock-radio, which mpd plays the stations through, and deletes it$([[ -n ${1:-} ]] && echo ". The radio is switched off; ./install radio brings it back"):"
   listing "${paths[@]}"
   confirm "Remove omarock-radio?" || { [[ -z ${1:-} ]]; return; }
-  stop_units omarock-radio
-  run rm -rf "${paths[@]}"
+  stop_units "${ours[@]}"
+  take_out "${paths[@]}"
   run systemctl --user daemon-reload
   [[ -n ${1:-} ]] && set_setting radio false
   ok "omarock-radio is gone from this machine"
@@ -2150,13 +2186,12 @@ un_streams() {
 }
 un_apple() {
   local token paths flac mpris
+  # A token file the appleTokenFile setting names is yours, wherever it is,
+  # not omarock's: it stays (said below). omarock's own are in its folder.
   token=$(setting appleTokenFile "")
-  [[ -z $token ]] && token=$config/bridge-token
   token=${token/#\~/$HOME}
-  # The token's file is a setting's (appleTokenFile): only a file, or a link,
-  # is taken out, never a folder it might name.
-  [[ -d $token && ! -L $token ]] && token=""
-  mapfile -t paths < <(present "$config/apple.json" "$config/bridge-token" "$config/bridge-origin" ${token:+"$token"} | sort -u)
+  [[ $token == "$config/bridge-token" ]] && token=""
+  mapfile -t paths < <(present "$config/apple.json" "$config/bridge-token" "$config/bridge-origin")
   mapfile -t flac < <(present "$units/mpd.service.d/omarock-flac.conf" "$HOME/.local/lib/omarock-flac")
   mapfile -t mpris < <(present "$units/mpd-mpris.service.d/omarock-mpris.conf" "$HOME/.local/lib/omarock-mpris")
   step "Apple Music"
@@ -2170,7 +2205,13 @@ un_apple() {
   confirm "Remove Apple Music from this machine?" || return 1
   un_streams
   ((${#paths[@]} == 0)) || run rm -f -- "${paths[@]}"
-  ((${#flac[@]} + ${#mpris[@]} == 0)) || run rm -rf -- "${flac[@]}" "${mpris[@]}"
+  [[ -n $token && ( -e $token || -L $token ) ]] && note "$token, the token file the appleTokenFile setting names, is yours: it stays"
+  # omarock's drop-ins only if they're still omarock's (tools/omarock-files
+  # remove), its builds' folders with them.
+  local p dropins=() folders=()
+  for p in "${flac[@]}" "${mpris[@]}"; do if [[ $p == *.conf ]]; then dropins+=("$p"); else folders+=("$p"); fi; done
+  ((${#dropins[@]} == 0)) || run "$repo/tools/omarock-files" remove "${dropins[@]}"
+  ((${#folders[@]} == 0)) || run rm -rf -- "${folders[@]}"
   if ((${#flac[@]} + ${#mpris[@]})); then
     rmdir "$units/mpd.service.d" "$units/mpd-mpris.service.d" 2>/dev/null
     run systemctl --user daemon-reload
@@ -2275,10 +2316,12 @@ PY
 # un_bus [piece]: as ./install --remove sound, it warns first, a no stops the
 # run, and Spotify's player follows.
 un_bus() {
-  local conf paths block=false back piece=${1:-}
+  local conf paths block=false back piece=${1:-} ours unitfiles
   conf=$(mpd_conf)
   grep -qE '^[[:space:]]*target[[:space:]]+"omarock"' "$conf" 2>/dev/null && block=true
-  mapfile -t paths < <(present "$units/omarock-bus.service" "$units/omarock-guard.service" "$share/audio" \
+  mapfile -t ours < <(own_units omarock-bus omarock-guard)
+  mapfile -t unitfiles < <(unit_paths "${ours[@]}")
+  mapfile -t paths < <(present "${unitfiles[@]}" "$share/audio" \
     "$HOME/.config/pipewire/client.conf.d/50-omarock-players.conf" "$config/audio-output" "$config/audio-output-device.json")
   if ! $block && ((${#paths[@]} == 0)); then
     [[ -n $piece ]] && ok "omarock's sound output isn't set up here"
@@ -2312,8 +2355,8 @@ un_bus() {
     backup "$conf"
     mpd_conf_undo "$conf" edit | replace_file "$conf" && ok "wrote $conf"
   fi
-  stop_units omarock-bus omarock-guard
-  ((${#paths[@]} == 0)) || run rm -rf "${paths[@]}"
+  stop_units "${ours[@]}"
+  ((${#paths[@]} == 0)) || take_out "${paths[@]}"
   run systemctl --user daemon-reload
   if $block; then
     run systemctl --user restart mpd

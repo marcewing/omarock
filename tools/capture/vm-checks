@@ -181,6 +181,19 @@ rm -rf "$uu/omarock-radio.service.d"
 "$repo/tools/install-radio" --start >"$work/logs/radio-again.log" 2>&1; rc=$?
 state=$(systemctl --user is-active omarock-radio)
 check "and with it gone, it does ($rc, $state)" [ "$rc" = 0 -a "$state" = active ]
+# Removing: a unit of yours with omarock-radio's name is left, and not stopped.
+cp -p "$uu/omarock-radio.service" "$work/radio-unit.ours"
+printf '[Unit]\nDescription=mine\n[Service]\nExecStart=/bin/sleep infinity\n' >"$uu/omarock-radio.service"
+before=$(sha256sum <"$uu/omarock-radio.service")
+printf '%s\n' "Remove omarock-radio?=y" >"$work/answers-unradio"
+run unradio --remove radio
+check "./install --remove radio leaves a unit of yours with its name as it is, and says so" \
+  [ "$(sha256sum <"$uu/omarock-radio.service")" = "$before" -a "$(grep -c 'left as it is' "$work/logs/unradio.log")" -ge 1 ]
+cp -p "$work/radio-unit.ours" "$uu/omarock-radio.service"
+systemctl --user daemon-reload
+run_y radioback radio
+state=$(systemctl --user is-active omarock-radio)
+check "and ./install radio puts omarock-radio back ($state)" [ "$state" = active ]
 
 echo "== another account holding the ports omarock connects to"
 squat() { as_other python3 -I -c 'import socket, sys, time; s = socket.create_server(("127.0.0.1", int(sys.argv[1]))); time.sleep(float(sys.argv[2]))' "$@"; }

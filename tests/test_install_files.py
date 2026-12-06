@@ -858,6 +858,63 @@ def owned(tmp):
     check("loaded: and one with a reload due", r.returncode == 1 and b"reload is due" in r.stderr, r.stderr)
 
 
+def removed_owned(tmp):
+    """release-review, 12-06, removal's side of HANCORE's finding: --remove and
+    --uninstall stop, disable and delete only omarock's own units, and the
+    token file a setting named stays."""
+    h = Home(tmp, "removal")
+    units = h.home / ".config/systemd/user"
+    units.mkdir(parents=True)
+    share = h.home / ".local/share/omarock/radio"
+    share.mkdir(parents=True)
+    (share / "omarock-radio.py").write_text("# omarock's relay\n")
+    unit = units / "omarock-radio.service"
+
+    def loaded_as(path):
+        for prop, value in (("LoadState", "loaded"), ("FragmentPath", str(path)), ("NeedDaemonReload", "no")):
+            h.sys("omarock-radio.service." + prop, value)
+    # One of yours with omarock-radio's name: it stays, stopped by nothing.
+    unit.write_text("[Unit]\nDescription=mine\n")
+    loaded_as(unit)
+    h.sys("omarock-radio.service.active")
+    r = h.sh("un_radio --remove; echo rc=$?", answers="Remove omarock-radio?=y\n")
+    log = h.log("systemctl.log")
+    check("a unit of yours with omarock-radio's name: left as it is, not stopped or disabled; omarock's folder goes",
+          unit.exists() and unit.read_text() == "[Unit]\nDescription=mine\n" and "disable" not in log and not share.exists()
+          and "left as it is" in r.stdout + r.stderr, r.stdout + r.stderr + log)
+    # omarock's own, as systemd has it loaded: stopped, disabled and deleted.
+    share.mkdir(parents=True, exist_ok=True)
+    unit.write_text("# omarock-radio: omarock's, for the test\n[Service]\n")
+    (h.home / "systemctl.log").unlink()
+    r = h.sh("un_radio --remove; echo rc=$?", answers="Remove omarock-radio?=y\n")
+    log = h.log("systemctl.log")
+    check("omarock's own unit: stopped, disabled and deleted",
+          not unit.exists() and "--user disable --now omarock-radio.service" in log, r.stdout + r.stderr + log)
+    # omarock's file, but systemd loads another of that name first: left, running.
+    unit.write_text("# omarock-radio: omarock's, for the test\n[Service]\n")
+    other = h.home / "first.service"
+    other.write_text("[Unit]\n")
+    loaded_as(other)
+    (h.home / "systemctl.log").unlink()
+    r = h.sh("un_radio --remove; echo rc=$?", answers="Remove omarock-radio?=y\n")
+    log = h.log("systemctl.log")
+    check("omarock's unit file, but another loaded under its name: nothing stopped, the file stays",
+          unit.exists() and "disable" not in log, r.stdout + r.stderr + log)
+
+    # The token file appleTokenFile names is yours: it stays.
+    cfg = h.home / ".config/omarock"
+    cfg.mkdir(parents=True, exist_ok=True)
+    mine = h.home / "my-token"
+    mine.write_text("theirs\n")
+    (cfg / "settings.json").write_text(json.dumps({"appleTokenFile": str(mine)}))
+    (cfg / "apple.json").write_text('{"bridge": "http://100.64.0.10:8710"}')
+    (cfg / "bridge-token").write_text("t\n")
+    r = h.sh("un_streams() { :; }; un_apple; echo rc=$?", answers="Remove Apple Music from this machine?=y\n")
+    check("--remove apple-music: omarock's token goes, the file appleTokenFile names stays, and it says so",
+          mine.exists() and mine.read_text() == "theirs\n" and not (cfg / "bridge-token").exists() and not (cfg / "apple.json").exists()
+          and "is yours: it stays" in r.stdout, r.stdout + r.stderr)
+
+
 def soloist_shown(tmp):
     """L3: the Soloist installed is the one ./install showed, unchanged."""
     h = Home(tmp, "soloist")
@@ -931,6 +988,7 @@ def main():
         mpris_command_line(tmp)
         switched_on(tmp)
         owned(tmp)
+        removed_owned(tmp)
         soloist_shown(tmp)
         pairing(tmp)
     print(f"{len(failures)} failure(s)")
