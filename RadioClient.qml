@@ -158,9 +158,9 @@ Item {
       }
       step()
     })
-    root.mpd.playlistSongs(root.playlist, function(songs) {
+    root.favoriteSongs(function(songs) {
       var places = []
-      ;(songs || []).forEach(function(song, at) {
+      songs.forEach(function(song, at) {
         if (Radio.isRadio(song.file) && !Radio.relayed(song.file, root.relay) && moved(song.file) !== "") places.push({ at: at, file: moved(song.file) })
       })
       var step = function() {
@@ -173,6 +173,15 @@ Item {
       }
       step()
     })
+  }
+
+  // The "Radio" playlist's songs, none when there's no such playlist. mpd
+  // has none until the first favorite, and another client can remove it at
+  // any time, so mpd saying so is expected, and not logged.
+  function favoriteSongs(callback) {
+    root.mpd.send(Mpd.command("listplaylistinfo", [root.playlist]), function(lines, error) {
+      if (root) callback(error === "" ? Mpd.parseSongs(lines) : [])
+    }, true)
   }
 
 
@@ -562,14 +571,8 @@ Item {
   // The favorites: the "Radio" playlist's stations, looked up by uuid.
   function refreshFavorites(callback) {
     if (!root.mpd) return
-    // No "Radio" playlist yet: no favorites (and no error from mpd to show).
-    if (!root.mpd.playlists.some(function(p) { return p.name === root.playlist })) {
-      root.favorites = []
-      if (callback) callback()
-      return
-    }
-    root.mpd.playlistSongs(root.playlist, function(songs) {
-      var uuids = (songs || []).map(function(s) { return Radio.uuidOf(s.file) }).filter(function(u) { return u })
+    root.favoriteSongs(function(songs) {
+      var uuids = songs.map(function(s) { return Radio.uuidOf(s.file) }).filter(function(u) { return u })
       if (uuids.length === 0) {
         root.favorites = []
         if (callback) callback()
@@ -591,8 +594,8 @@ Item {
     var station = root.stations[uuid]
     if (!station || !root.mpd) return
     if (root.isFavorite(uuid)) {
-      root.mpd.playlistSongs(root.playlist, function(songs) {
-        var at = (songs || []).findIndex(function(s) { return Radio.uuidOf(s.file) === uuid })
+      root.favoriteSongs(function(songs) {
+        var at = songs.findIndex(function(s) { return Radio.uuidOf(s.file) === uuid })
         if (at < 0) return
         root.mpd.removeFromPlaylist(root.playlist, at, function(error) { if (callback) callback(error, false) })
       })

@@ -4448,6 +4448,29 @@ def radio_relay_scenario(host, socket_path, failures):
     mpd_client(socket_path, "delete 0")
     mpd_client(socket_path, 'playlistdelete "Radio" 0')
 
+    # No favorites yet, so no "Radio" playlist (dellxps, 12-06), or another
+    # client removed it: mpd says there's no such playlist, which is expected,
+    # and isn't logged (the panel logged it at each load).
+    kept = stored(socket_path, "Radio")
+    existed = "playlist: Radio" in mpd_query(socket_path, "listplaylists")
+    mpd_client(socket_path, 'rm "Radio"')
+    try:
+        mpd_client(socket_path, f'addid "{direct}" 0')
+        log_at = len(BRIDGE["qs_log"].read_text(errors="replace"))
+        host.call("reload")
+        wait_for(lambda: host.call("state", quiet=True) != "", "the widget again")
+        wait_for(lambda: mpd_files(socket_path)[0] == station_file("http://radio.example/st-kuow", "st-kuow"),
+                 "the queued station moved, with no Radio playlist")
+        host.settle(1)
+        said = [l for l in BRIDGE["qs_log"].read_text(errors="replace")[log_at:].splitlines() if "No such playlist" in l]
+        check(not said and not any(l == "playlist: Radio" for l in mpd_query(socket_path, "listplaylists")),
+              "with no Radio playlist, the panel moves the queue, logs no error from mpd, and makes no playlist: " + " | ".join(said), failures)
+        mpd_client(socket_path, "delete 0")
+    finally:
+        # Back as it was, an empty one included (playlistdelete leaves one).
+        for file in kept or ([direct] if existed else []): mpd_client(socket_path, f'playlistadd "Radio" "{file}"')
+        if existed and not kept: mpd_client(socket_path, 'playlistdelete "Radio" 0')
+
     # mpd playing one from before (mpc load Radio, say): stopped, and tuned
     # again through the relay.
     # (KEXP, the station the radio scenario expects to come back to.)
