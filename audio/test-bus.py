@@ -235,12 +235,14 @@ def test_device(work):
 
 
 def scratch_repo(work):
-    """A git repo with this folder and tools/install-audio committed, as
-    install-audio installs from a commit."""
+    """A git repo with this folder, tools/install-audio and the
+    tools/omarock-files it writes through committed, as install-audio
+    installs from a commit."""
     repo = work / "repo"
     (repo / "tools").mkdir(parents=True)
     shutil.copytree(HERE, repo / "audio", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy(HERE.parent / "tools" / "install-audio", repo / "tools" / "install-audio")
+    shutil.copy(HERE.parent / "tools" / "omarock-files", repo / "tools" / "omarock-files")
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     for args in (["init", "-q"], ["add", "-A"],
                  ["-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "test"]):
