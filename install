@@ -1452,7 +1452,7 @@ cleanup_firewall() {
 }
 # When process PID started (clock ticks after boot, field 22 of its stat):
 # with its pid, that names the process, not a later one given the same pid.
-proc_started() { local s; s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1; s=${s##*) }; set -- $s; echo "${20}"; }
+proc_started() { local s; read -r s 2>/dev/null <"/proc/$1/stat" || return 1; s=${s##*) }; set -- $s; echo "${20}"; }
 # How this run went, into setup.json for omarock's settings: running while it
 # runs, then done, stopped (Ctrl-C, the terminal closed) or failed.
 record() {  # RESULT [EXIT CODE]
