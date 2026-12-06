@@ -35,12 +35,15 @@ if [[ $version != 0.4.4 ]]; then
   exit 1
 fi
 echo "mpd-mpris $version, patched, into $dest"
+# One chain, from the clone to the install: nothing after a step that failed
+# runs (set -e doesn't stop a chain partway). The binary goes into omarock's
+# own folder (yours, 700), only over a file of yours, never through a link
+# (tools/omarock-files).
 git -c advice.detachedHead=false clone -q --depth 1 --branch v0.4.4 https://github.com/natsukagami/mpd-mpris.git "$work/mpd-mpris" &&
   git -C "$work/mpd-mpris" checkout -q --detach 69158f2765362ad9e1a658fa2b793a6f4c40f2f7 &&
   git -C "$work/mpd-mpris" apply "$repo/patches/mpd-mpris-stream-art.patch" &&
-  (cd "$work/mpd-mpris" && GOFLAGS=-mod=readonly go build -trimpath -buildvcs=false -o "$work/mpd-mpris.bin" ./cmd/mpd-mpris)
-install -d -m 700 "$dest"
-# Into omarock's own folder (yours, 700), only over a file of yours, never
-# through a link (tools/omarock-files).
-"$repo/tools/omarock-files" own "$dest/mpd-mpris" 700 <"$work/mpd-mpris.bin"
+  GOFLAGS=-mod=readonly go -C "$work/mpd-mpris" build -trimpath -buildvcs=false -o "$work/mpd-mpris.bin" ./cmd/mpd-mpris &&
+  install -d -m 700 "$dest" &&
+  "$repo/tools/omarock-files" own "$dest/mpd-mpris" 700 <"$work/mpd-mpris.bin" ||
+  { echo "mpd-mpris wasn't built or installed." >&2; exit 1; }
 ls -l "$dest"
