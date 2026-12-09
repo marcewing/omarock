@@ -404,3 +404,29 @@ test("albums, artists and folders named like an object's own names group as any 
   assert.equal({}.artists, undefined)
 })
 
+
+test("stats: songs, albums, artists, and when mpd last read the folder", () => {
+  const stats = Mpd.parseStats(["artists: 2332", "albums: 1729", "songs: 20107", "uptime: 9", "db_playtime: 1",
+    "db_update: 1765225692", "playtime: 0"])
+  assert.deepEqual(stats, { songs: 20107, albums: 1729, artists: 2332, readAt: 1765225692 })
+  assert.deepEqual(Mpd.parseStats([]), { songs: 0, albums: 0, artists: 0, readAt: 0 })
+})
+
+test("the library's line: how many songs, and when last read", () => {
+  const time = ms => { const d = new Date(ms); return d.getHours() + ":" + String(d.getMinutes()).padStart(2, "0") }
+  const at = new Date(2026, 11, 8, 15, 28).getTime()
+  const stats = { songs: 20107, readAt: at / 1000 }
+  assert.equal(Mpd.libraryText(stats, new Date(2026, 11, 8, 23, 0).getTime(), time), "20,107 songs, last read today at 15:28")
+  assert.equal(Mpd.libraryText(stats, new Date(2026, 11, 9, 6, 22).getTime(), time), "20,107 songs, last read yesterday at 15:28")
+  assert.equal(Mpd.libraryText(stats, new Date(2026, 11, 12, 6, 22).getTime(), time), "20,107 songs, last read on December 8 at 15:28")
+  assert.equal(Mpd.libraryText(stats, new Date(2027, 0, 2).getTime(), time), "20,107 songs, last read on December 8, 2026 at 15:28")
+  assert.equal(Mpd.libraryText({ songs: 1, readAt: 0 }, at, time), "1 song")
+  assert.equal(Mpd.libraryText(null, at, time), "")
+})
+
+test("what a rescan did", () => {
+  assert.equal(Mpd.rescanText(0, { songs: 20107 }), "Read your music: 20,107 songs (20,107 more)")
+  assert.equal(Mpd.rescanText(20107, { songs: 20107 }), "Read your music: 20,107 songs")
+  assert.equal(Mpd.rescanText(20110, { songs: 20107 }), "Read your music: 20,107 songs (3 fewer)")
+  assert.equal(Mpd.rescanText(-1, { songs: 1 }), "Read your music: 1 song")
+})

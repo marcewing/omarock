@@ -51,8 +51,11 @@
 var schema = [
   { key: "localSetUp", type: "action", label: "Set up your music", button: "Set up…", source: "local", when: "missing",
     description: "mpd plays everything omarock plays, and omarock can't reach it. This sets it up, in a terminal: mpd, and where your music is." },
-  { key: "musicFolder", type: "folder", label: "Your music folder",
-    description: "Where mpd finds your music. Changing it restarts mpd (after asking) and reads the new folder." },
+  // Rescan: the panel looks at the folder, then has mpd read it again
+  // (Panel.rescanLibrary). marks: the source whose trouble (mpd has no
+  // songs) puts a dot on this row's tab.
+  { key: "musicFolder", type: "folder", label: "Your music folder", button: "Rescan", action: "rescanLibrary", marks: "local",
+    description: "Where mpd finds your music. Rescan reads it again, for music added or taken out since. Changing it restarts mpd (after asking) and reads the new folder." },
   { key: "radio", type: "boolean", label: "Internet radio", defaultValue: true,
     description: "Stations from Radio Browser, played by mpd. Nothing to set up." },
   // omarock-radio, which mpd plays the stations through (radio/README.md).
@@ -218,7 +221,9 @@ function copy(field, changes) {
 //   - the source's other rows: once it's set up;
 //   - its Update or Fix row: once set up, while it needs one (Fix, when
 //     something's wrong, comes before Update);
-//   - local music's Set up: only while mpd can't be reached.
+//   - local music's Set up: only while mpd can't be reached;
+//   - a row that marks a source (the music folder: local) is flagged, with
+//     what's wrong, while that source has trouble.
 function shown(states) {
   states = states || {}
   var out = []
@@ -239,7 +244,10 @@ function shown(states) {
           detail: field.name + ": " + (typeof st.update === "string" ? st.update : "an update is waiting"),
           description: st.update === true ? field.updateDescription : st.update }))
     } else if (!field.source || st.setUp) {
-      out.push(field.signedIn && st.signedIn ? copy(field, field.signedIn) : field)
+      var row = field.signedIn && st.signedIn ? copy(field, field.signedIn) : field
+      // A row whose source has trouble marks its tab (flagged), as a Fix does.
+      var marked = field.marks ? (states[field.marks] || {}).attention : ""
+      out.push(marked ? copy(row, { flagged: true, detail: field.label + ": " + marked }) : row)
     }
   })
   return out

@@ -30,6 +30,14 @@ Ui.TextField {
   // What keeps Qt from reading the clipboard into the field.
   readOnly: true
 
+  // Omarchy 4.6's field spaces a password's dots apart with a binding on
+  // font.letterSpacing that reads font.pixelSize: setting it changes font,
+  // which runs the binding again, and Qt logs a binding loop whenever a
+  // secret is typed. The same spacing, from a copy of the size that changes
+  // only when the size does.
+  readonly property real dotSize: field.font.pixelSize
+  font.letterSpacing: field.echoMode === TextInput.Password && field.text.length > 0 ? Math.round(field.dotSize * 0.25) : 0
+
   signal keyPressed(var event)
   property string refusal: ""
 

@@ -362,6 +362,14 @@ mpd_conf() {
   done
   echo "${XDG_CONFIG_HOME:-$HOME/.config}/mpd/mpd.conf"
 }
+# A folder as mpd would read it (a link to one followed): missing, empty or
+# there. mpd reading an empty folder (a drive's mount point, the drive not
+# mounted) forgets every song it had and empties the queue; one that isn't
+# there at all, it leaves as it was.
+folder_state() {  # DIR
+  [[ -d $1 ]] || { echo missing; return; }
+  [[ -n $(find -H "$1" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) ]] && echo there || echo empty
+}
 conf_value() { grep -E "^[[:space:]]*$2[[:space:]]" "$1" 2>/dev/null | head -1 | sed -E 's/^[[:space:]]*[a-z_]+[[:space:]]+"?([^"]*)"?.*/\1/'; }
 set_conf_value() {  # FILE KEY VALUE: KEY's line becomes VALUE (or is added, first)
   python3 -I - "$@" <<'PY' | replace_file "$1"
@@ -927,16 +935,24 @@ step_mpd() {
   local i
   for ((i = 0; i < 40; i++)); do mpd_answers && break; sleep 0.5; done
   if mpd_answers; then ok "mpd answers on $mpd_socket"; else bad "mpd doesn't answer on $mpd_socket: journalctl --user -u mpd"; stopped; fi
-  local songs
-  $new_music && run mpc --quiet update
+  local songs where state=there
+  where=$(conf_value "$conf" music_directory)
+  where=${where/#\~/$HOME}
+  [[ -n $where ]] && state=$(folder_state "$where")
+  $new_music && [[ $state == there ]] && run mpc --quiet update
   songs=$(mpc stats 2>/dev/null | awk '/^Songs:/ {print $2}')
   if mpc status 2>/dev/null | matches '^Updating DB'; then
     ok "mpd is reading your music now ($songs songs so far); it carries on in the background"
   elif [[ ${songs:-0} == 0 ]]; then
-    note "mpd's library is empty."
-    confirm "Have mpd read your music folder now (mpc update)?" && run mpc --quiet update
+    case $state in
+      there)
+        note "mpd's library is empty."
+        confirm "Have mpd read your music folder now (mpc update)?" && run mpc --quiet update ;;
+      missing) note "mpd has no songs, and your music folder ($where) isn't there. If it's on an external drive, open the drive in Files, then press Rescan beside \"Your music folder\" in omarock's settings." ;;
+      empty) note "mpd has no songs, and your music folder ($where) is empty. Put your music in it, then press Rescan beside \"Your music folder\" in omarock's settings." ;;
+    esac
   else
-    ok "mpd knows $songs songs (after adding music: mpc update)"
+    ok "mpd knows $songs songs (after adding music: Rescan, beside \"Your music folder\" in omarock's settings)"
   fi
 
   # Other clients look for mpd on TCP unless MPD_HOST says where it is.

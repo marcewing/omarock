@@ -19,6 +19,9 @@ Item {
   property string sourceName: "mpd"
   // What to check, when it can't be reached (else mpd's or the bridge's).
   property string checkText: ""
+  // Under "The queue is empty": where to find music (mpd with no songs:
+  // Rescan, under the list).
+  property string emptyHint: "Search below to find some music"
   property string extraText: ""
   // Live radio (SiriusXM): no shuffle or repeat.
   property bool live: false
@@ -98,7 +101,7 @@ Item {
   readonly property string albumText: {
     if (!mpd.ready) return root.checkText !== "" ? root.checkText
       : root.sourceName === "mpd" ? "Check it with: systemctl --user status mpd" : "Check the bridge on the Mac"
-    if (!hasSong) return status.queueLength > 0 ? "" : "Search below to find some music"
+    if (!hasSong) return status.queueLength > 0 ? "" : root.emptyHint
     var year = Mpd.songYear(song)
     return (song.album || "") + (song.album && year ? " · " : "") + year
   }

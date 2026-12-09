@@ -112,7 +112,7 @@ Panel {
   readonly property bool bridgeMode: appleMode || spotifyMode
   readonly property var bridge: spotifyMode ? spotify : apple
   readonly property var appleClient: apple  // for the harness
-  readonly property var clients: ({ apple: apple, spotify: spotify, sxm: sxm, radio: radio, charts: charts, setup: setupView })  // for the harness
+  readonly property var clients: ({ mpd: client, apple: apple, spotify: spotify, sxm: sxm, radio: radio, charts: charts, setup: setupView })  // for the harness
   // The service the rows on screen come from: the one playing, or the one
   // a lookup is in.
   readonly property var browseBridge: lookupService === "apple" ? apple : lookupService === "spotify" ? spotify : bridge
@@ -327,7 +327,7 @@ Panel {
     var solo = sp && sp.soloist ? sp.soloist : {}
     var soloist = spotify.health.soloist || {}
     return {
-      local: { setUp: client.ready },
+      local: { setUp: client.ready, attention: root.libraryProblem },
       spotify: {
         setUp: sp ? sp.setUp : root.spotifyEnabled,
         update: !sp || !sp.setUp ? false
@@ -401,11 +401,116 @@ Panel {
       : stopped("omarock-bus") ? "omarock's bus isn't running, so nothing omarock plays is heard"
       : ""
   }
+  // Your music as mpd has it. A rescan (Rescan, in the settings and on an
+  // empty library) looks at the music folder first, and reads it only if
+  // there's something in it: mpd reading a drive's empty mount point, the
+  // drive not mounted, forgets every song, and empties the queue (an mpd 0.25
+  // upgrade that started while a drive was away did that). The folder is
+  // looked at only then, and while the library is empty, never otherwise: it
+  // may be on a drive that's asleep.
+  readonly property bool libraryEmpty: client.ready && !!client.stats && client.stats.songs === 0
+  // A rescan of omarock's under way: looking at the folder, then mpd reading it.
+  property bool rescanning: false
+  // The music folder as last looked at (lookAtFolder): "there", "empty",
+  // "missing", "unreadable", "failed" (no answer in time), or "" (not looked).
+  property string folderState: ""
+  property var folderWaiters: []
+  // The time the settings opened, for "last read today at 15:28".
+  property real notesNow: Date.now()
+  readonly property string musicFolderShown: client.musicDirectory.replace(Quickshell.env("HOME"), "~")
+  // What's wrong with your music, for the dots (needsYou), or "".
+  readonly property string libraryProblem: !root.libraryEmpty || root.rescanning || client.updating ? ""
+    : root.folderState === "missing" ? "mpd has no songs, and your music folder isn't there"
+    : root.folderState === "empty" ? "mpd has no songs, and your music folder is empty"
+    : "mpd has no songs from your music folder"
+  // The same, said in full where the queue would be, with Rescan under it.
+  readonly property string libraryEmptyText: {
+    var folder = root.musicFolderShown !== "" ? "your music folder (" + root.musicFolderShown + ")" : "your music folder"
+    if (root.rescanning || client.updating) return "mpd is reading " + folder + "…"
+    return root.folderState === "missing" ? "mpd has no songs: " + folder + " isn't there. " + root.driveAdvice
+      : root.folderState === "empty" ? "mpd has no songs: " + folder + " is empty. Put your music in it, or if it's on an external drive, open the drive in Files, then Rescan."
+      : root.folderState === "unreadable" ? "mpd has no songs, and omarock isn't allowed to look in " + folder + "."
+      : "mpd has no songs. Rescan reads " + folder + "."
+  }
+  readonly property string driveAdvice: "If it's on an external drive, open the drive in Files, then Rescan."
+  // Rescan, under the empty list (Enter, with no cursor).
+  readonly property bool rescanOffered: root.libraryEmpty && root.source === "local" && !root.browsing
+    && !root.rescanning && !client.updating
+  onLibraryEmptyChanged: if (root.libraryEmpty) root.lookAtFolder(null)
+  Connections {
+    target: client
+    function onMusicDirectoryChanged() { root.folderState = "" }
+  }
+
+  // Looks at the music folder: then(state) with folderState's word. The
+  // folder goes over stdin; find -H follows it if it's a link (~/Music to a
+  // drive, say), and a link to a drive not mounted leads nowhere: missing.
+  function lookAtFolder(then) {
+    if (then) root.folderWaiters = root.folderWaiters.concat([then])
+    if (folderLook.running) return
+    if (client.musicDirectory === "") {
+      root.folderLooked("")
+      return
+    }
+    folderLook.feed(["sh", "-c", [
+      'IFS= read -r d || exit 2',
+      'case $d in "~"|"~/"*) d=$HOME${d#"~"} ;; esac',
+      '[ -d "$d" ] || { echo missing; exit 0; }',
+      'first=$(find -H "$d" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) || { echo unreadable; exit 0; }',
+      '[ -n "$first" ] && echo there || echo empty'
+    ].join("\n")], client.musicDirectory + "\n")
+  }
+  function folderLooked(state) {
+    root.folderState = state
+    var waiters = root.folderWaiters
+    root.folderWaiters = []
+    waiters.forEach(function(w) { w(state) })
+  }
+  StdinProcess {
+    id: folderLook
+    // A folder on a network share that doesn't answer: given up on.
+    deadline: 10000
+    stdout: StdioCollector { id: folderLookOut; waitForEnd: true }
+    onExited: function(exitCode) {
+      var word = String(folderLookOut.text || "").trim()
+      root.folderLooked(exitCode === 0 && ["there", "empty", "missing", "unreadable"].indexOf(word) >= 0 ? word : "failed")
+    }
+  }
+
+  // Rescan: the music folder looked at, then read by mpd if there's something
+  // in it, music playing on meanwhile.
+  function rescanLibrary() {
+    if (!client.ready) return root.say("Can't reach mpd")
+    if (root.rescanning || client.updating) return root.say("mpd is reading your music already")
+    // mpd has hung when sent more while a stream starts (DEVELOPING.md).
+    if (client.streamTuning !== "") return root.say("A station is starting: Rescan once it plays")
+    if (client.musicDirectory === "")
+      return root.say("mpd doesn't say where your music folder is, so omarock can't look at it first")
+    root.rescanning = true
+    root.say("Looking at your music folder…")
+    root.lookAtFolder(function(state) {
+      if (state !== "there") {
+        root.rescanning = false
+        root.say(state === "missing" ? "Your music folder isn't there. " + root.driveAdvice
+          : state === "empty" ? "Your music folder is empty, so mpd doesn't read it. " + root.driveAdvice
+          : state === "unreadable" ? "omarock isn't allowed to look in your music folder, so mpd doesn't read it"
+          : "Your music folder didn't answer in 10 s, so mpd doesn't read it")
+        return
+      }
+      var before = client.stats ? client.stats.songs : -1
+      root.say("Reading your music…")
+      client.rescan(function(stats, error) {
+        root.rescanning = false
+        root.say(error !== "" ? "mpd couldn't read your music: " + error : Mpd.rescanText(before, stats))
+      })
+    })
+  }
+
   // What each source needs from you (a Fix or an Update in the settings),
   // by the header's source names: the dots on its button and the gear.
   readonly property var needsYou: {
     var st = root.settingStates, out = {}
-    var names = { spotify: "Spotify", sxm: "SiriusXM", apple: "Apple Music", sound: "Sound", radio: "Radio" }
+    var names = { local: "Local music", spotify: "Spotify", sxm: "SiriusXM", apple: "Apple Music", sound: "Sound", radio: "Radio" }
     for (var key in names) {
       var s = st[key]
       if (!s || !s.setUp || !(s.attention || s.update)) continue
@@ -481,7 +586,19 @@ Panel {
         : spotify.health.web.signInEndsAt ? note("Until " + new Date(spotify.health.web.signInEndsAt * 1000)
           .toLocaleDateString(Qt.locale(), "MMMM d, yyyy") + ", when Spotify asks again", "ok")
         : note("Signed in", "ok"),
-      musicFolder: note(client.musicDirectory === "" ? "mpd doesn't say: it tells only clients on its unix socket" : ""),
+      // How many songs mpd has from it, and when it last read it; what's
+      // wrong, after a look (Rescan, an empty library).
+      musicFolder: client.musicDirectory === "" ? note(client.ready ? "mpd doesn't say: it tells only clients on its unix socket" : "")
+        : client.updating ? note("Reading your music…")
+        : root.rescanning ? note("Looking at the folder…")
+        : root.folderState === "missing" ? note("It isn't there. " + root.driveAdvice
+          + (client.stats && client.stats.songs > 0 ? " mpd keeps the " + root.countText(client.stats.songs, "song") + " it read before." : ""), "bad")
+        : root.folderState === "empty" ? note("It's empty. Put your music in it, or if it's on an external drive, open the drive in Files, then Rescan.", "bad")
+        : root.folderState === "unreadable" ? note("omarock isn't allowed to look in it", "bad")
+        : root.libraryEmpty ? note("mpd has no songs from it: Rescan reads it", "bad")
+        : note(Mpd.libraryText(client.stats, root.notesNow, function(at) {
+            return new Date(at).toLocaleTimeString(Qt.locale(), Locale.ShortFormat)
+          })),
       // How pairing went, else whether the bridge takes omarock's token.
       bridgePair: root.pairNote.text !== "" ? note(root.pairNote.text, root.pairNote.kind)
         : !root.appleEnabled || !apple.healthKnown || !apple.reachable ? note("")
@@ -705,7 +822,8 @@ Panel {
     }
     if (!root.searchMode && !root.browsing) {
       if (!root.cursorActive || !row)
-        return [hint("/", "search", "Search", true)].concat(root.returnHint(), [hint("P", "playlists", "Your playlists")],
+        return (root.rescanOffered ? [hint("Enter", "rescan", "Have mpd read your music folder again", true)] : [])
+          .concat([hint("/", "search", "Search", true)], root.returnHint(), [hint("P", "playlists", "Your playlists")],
           time, source, [hint("H", "history", "What you've played here"), keys])
       parts = [hint("Enter", "play", "Play from this song", true)].concat(root.returnHint(),
         [hint("A", "add to playlist", "Add the song to a playlist")])
@@ -1185,6 +1303,7 @@ Panel {
     // wait, and a setting being typed is dropped, not saved half typed.
     if (root.opened) {
       root.rereadConfig()
+      if (root.libraryEmpty) root.lookAtFolder(null)
       client.forgetMissingCovers()
       root.coverDirectory = ""
       root.updateCover()
@@ -3361,6 +3480,8 @@ Panel {
     root.closeInfo()
     settingsView.reset()
     root.settingsOpen = true
+    root.notesNow = Date.now()
+    if (root.libraryEmpty || ["missing", "empty", "unreadable", "failed"].indexOf(root.folderState) >= 0) root.lookAtFolder(null)
     accountReader.running = true
     root.readSources()
     // How each switched-on source is doing, now.
@@ -3533,6 +3654,7 @@ Panel {
       root.confirmTarget = { clearHistory: true }
       return
     }
+    if (key === "rescanLibrary") return root.rescanLibrary()
     if (key !== "spotifyLogin") return
     if (root.settingStates.spotify.signedIn) {
       root.confirmTarget = { signOut: true }
@@ -4498,7 +4620,8 @@ Panel {
         if (root.keysOpen) { root.keysOpen = false; return }
         if (enter && root.cardFocus !== "") { root.activateCard(); return }
         if (enter && root.cursorActive) root.activateRow(root.cursorIndex, "open")
-        else if (enter && root.searchMode && !root.browsing) root.activateRow(0, "open")
+        else if (enter && root.searchMode && !root.browsing && root.rows.length > 0) root.activateRow(0, "open")
+        else if (enter && root.rescanOffered) root.rescanLibrary()
         else root.playPause()
       }
       onDeleteRequested: if (root.cursorActive && !root.keysOpen && !root.infoOpen && !root.settingsOpen) root.removeRow(root.cursorIndex)
@@ -5036,10 +5159,12 @@ Panel {
         : root.sxmMode ? "Waiting for SiriusXM (omarock-sxm)…" : "Waiting for mpd…")
       : root.browsing ? (root.browseLoading ? "Loading…" : root.browseInfo.emptyText
         || (root.browseInfo.failed ? "mpd couldn't list this. Esc goes back." : "Nothing here."))
+      : root.searchMode && !root.searching && root.libraryEmpty && root.source === "local" ? root.libraryEmptyText
       : root.searchMode ? (root.searching ? "Searching…" : "Nothing matches “" + root.query.trim() + "”.")
       : root.sxmMode ? "No SiriusXM channels yet."
       : root.radioMode ? "No favorite stations yet. Press / to find one, then A to keep it here."
       : root.bridgeMode ? "Nothing queued on " + root.bridge.service + ". Search for an artist, album or song, then press Enter to play it."
+      : root.libraryEmpty || root.rescanning || client.updating ? root.libraryEmptyText
       : "The queue is empty. Search for an artist, album or song, then press Enter to play it."
 
     ListView {
@@ -5119,6 +5244,7 @@ Panel {
     }
 
     Text {
+      id: emptyLine
       textFormat: Text.PlainText
       anchors.left: parent.left
       anchors.right: parent.right
@@ -5130,6 +5256,22 @@ Panel {
       font.family: root.fontFamily
       font.pixelSize: Style.font.bodySmall
       wrapMode: Text.WordWrap
+    }
+
+    // mpd has no songs: Rescan, right there (Enter does it too).
+    Button {
+      objectName: "rescanButton"
+      anchors.left: parent.left
+      anchors.top: emptyLine.bottom
+      anchors.topMargin: Style.space(8)
+      visible: emptyLine.visible && listRoot.role === "current" && root.rescanOffered
+      text: "Rescan"
+      bordered: true
+      focusable: false
+      foreground: root.foreground
+      fontFamily: root.fontFamily
+      tooltipText: "Have mpd read your music folder again (Enter)"
+      onClicked: root.rescanLibrary()
     }
   }
 
@@ -5874,6 +6016,7 @@ Panel {
         art: root.art
         sourceName: root.spotifyMode ? "omarock-spotify" : root.appleMode ? "Apple Music on the Mac" : root.sxmMode ? "SiriusXM (omarock-sxm)" : "mpd"
         checkText: root.spotifyMode ? "Check it with: systemctl --user status omarock-spotify" : ""
+        emptyHint: root.rescanOffered ? "mpd has no songs: Rescan, below, reads your music" : "Search below to find some music"
         extraText: root.bridgeMode ? root.bridgeExtra : root.sxmMode ? root.sxmExtra : root.radioMode ? root.radioExtra : ""
         live: root.live
         active: root.opened
@@ -6025,6 +6168,7 @@ Panel {
         art: root.art
         sourceName: root.spotifyMode ? "omarock-spotify" : root.appleMode ? "Apple Music on the Mac" : root.sxmMode ? "SiriusXM (omarock-sxm)" : "mpd"
         checkText: root.spotifyMode ? "Check it with: systemctl --user status omarock-spotify" : ""
+        emptyHint: root.rescanOffered ? "mpd has no songs: Rescan, below, reads your music" : "Search below to find some music"
         extraText: root.bridgeMode ? root.bridgeExtra : root.sxmMode ? root.sxmExtra : root.radioMode ? root.radioExtra : ""
         live: root.live
         active: root.opened

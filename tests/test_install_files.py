@@ -41,7 +41,7 @@ INSTALL = ROOT / "install"
 failures = []
 
 NAMES = ["ok", "bad", "note", "matches", "replace_file", "write_private", "edit_settings",
-         "settings_unreadable", "dropin_at", "put_dropin", "conf_value", "set_conf_value", "key_out",
+         "settings_unreadable", "dropin_at", "put_dropin", "folder_state", "conf_value", "set_conf_value", "key_out",
          "mpd_dirs", "open_to_others", "own_private", "mpd_tcp", "mpd_socket_undo", "mpd_conf_undo",
          "older_dropin", "mpris_yours", "mpris_unsocketed", "mpris_socket", "turned_on",
          "sweep_pairing_rules", "cleanup_firewall", "soloist_offer", "step_soloist"]
@@ -79,7 +79,7 @@ exit 0
 ''',
     "mpc": r'''#!/bin/bash
 printf '%s %s\n' "${MPD_HOST:-}" "$*" >>"$HOME/mpc.log"
-case "$*" in *stats*) echo "Songs: 5" ;; esac
+case "$*" in *stats*) echo "Songs: ${FAKE_SONGS:-5}" ;; esac
 exit 0
 ''',
     "mpd": '#!/bin/sh\necho "Music Player Daemon 0.24.16"\n',
@@ -442,6 +442,12 @@ def access(tmp):
     e.pop("XDG_CONFIG_HOME", None)
     r = subprocess.run([str(ROOT / "tools/omarock-account"), "music-folder"], input=f"{home}/Tunes\n", env=e,
                        capture_output=True, text=True, timeout=60)
+    check("omarock-account music-folder: an empty folder isn't taken (mpd would forget every song)",
+          r.returncode == 1 and "is empty" in r.stderr and '"~/Music"' in mconf.read_text() and "update" not in h.log("mpc.log"),
+          r.stdout + r.stderr)
+    (home / "Tunes/song.flac").touch()
+    r = subprocess.run([str(ROOT / "tools/omarock-account"), "music-folder"], input=f"{home}/Tunes\n", env=e,
+                       capture_output=True, text=True, timeout=60)
     check("omarock-account music-folder: mpd.conf's ACL comes with it",
           r.returncode == 0 and f'"{home}/Tunes"' in mconf.read_text() and getfacl(mconf) == before,
           r.stdout + r.stderr + getfacl(mconf))
@@ -632,6 +638,31 @@ def mpd_folder(tmp):
     check("step_mpd: a music folder mpd.conf couldn't take isn't said to be mpd's, and mpd isn't rescanned",
           "music folder is now" not in r.stdout and "wasn't changed: mpd still reads" in r.stdout
           and "update" not in h.log("mpc.log") and '"~/Music"' in conf.read_text(), r.stdout + r.stderr)
+
+
+def mpd_empty(tmp):
+    """mpd with no songs: the installer has mpd read the music folder only if
+    it has something in it. Read while empty (a drive's mount point, the drive
+    not mounted), mpd forgets every song it had and empties the queue."""
+    h = Home(tmp, "mpd-empty")
+    conf, units, sock = mpd_home(h)
+    music = h.home / "Music"
+    keep = "Keep that as your music folder?=y\nHave mpd read your music folder now=y\n"
+    r = h.sh("step_mpd", answers=keep, env={"FAKE_SONGS": "0"})
+    check("step_mpd: no songs and no music folder: mpd isn't asked to read it, and the note says why",
+          "update" not in h.log("mpc.log") and f"your music folder ({music}) isn't there" in r.stdout, r.stdout + r.stderr)
+    music.mkdir()
+    r = h.sh("step_mpd", answers=keep, env={"FAKE_SONGS": "0"})
+    check("step_mpd: an empty music folder isn't read either",
+          "update" not in h.log("mpc.log") and f"your music folder ({music}) is empty" in r.stdout, r.stdout + r.stderr)
+    drive = h.home / "drive"
+    drive.mkdir()
+    (drive / "song.flac").touch()
+    music.rmdir()
+    music.symlink_to(drive)
+    r = h.sh("step_mpd", answers=keep, env={"FAKE_SONGS": "0"})
+    check("step_mpd: a music folder with music in it (through a link) is read, after asking",
+          "--quiet update" in h.log("mpc.log"), r.stdout + r.stderr + h.log("mpc.log"))
 
 
 def mpd_proxy(tmp):
@@ -1018,6 +1049,7 @@ def main():
         dropins_removed(tmp)
         mpd_done(tmp)
         mpd_folder(tmp)
+        mpd_empty(tmp)
         mpd_proxy(tmp)
         mpd_backoff(tmp)
         mpris_command_line(tmp)

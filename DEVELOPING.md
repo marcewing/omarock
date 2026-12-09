@@ -743,6 +743,24 @@ is installed by `./install spotify`. It ends with "0 failure(s)".
   AlbumArtist tag. A compilation tagged "Various Artists" never matches an
   artist's name that way. So an artist's page also finds their songs by
   `artist`, which brings in those compilations.
+- **Reading the music folder again** (`update`, mpd 0.25, on a throwaway mpd):
+  a folder that isn't there (a link to a drive not mounted) leaves the
+  database as it was, and mpd logs "Failed to access"; one that's there but
+  empty (the drive's mount point) leaves no songs, and empties the queue,
+  stored playlists kept. mpd 0.25 also reads the folder at start when its
+  database is from an older version, so a drive not mounted then empties the
+  library too. So the settings' Rescan (`Panel.rescanLibrary`) looks at the
+  folder first (`folderLook`, the path on stdin, `find -H` to follow a link)
+  and has mpd read it only when it has something in it; `./install` and
+  `omarock-account music-folder` do the same. A library with no songs says why
+  where the queue would be, with Rescan, and is a dot on the gear and Local
+  (`Panel.libraryProblem`). The folder is looked at only then, on a Rescan,
+  and when the panel or the settings open while there's a problem: it may be
+  on a drive that sleeps. `update` answers at once (`updating_db: N`); status
+  says `updating_db` until it's done, so the first status without it after
+  the answer ends a rescan (`MpdClient.rescan`). `--only rescan`, with
+  `fake_mpd`'s `update` (`fake_update_delay`) reading its music folder as mpd
+  does.
 - mpd's filters can't compare tags, so Time Machine's "this year or before" is
   a pattern on the Date tag's first four digits (`Mpd.yearPattern`: 1996 is
   `^(1[0-8][0-9]{2}|19[0-8][0-9]|199[0-5]|1996)`), ANDed onto each query.

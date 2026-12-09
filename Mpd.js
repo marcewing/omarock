@@ -695,6 +695,44 @@ function formatCount(n) {
   return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",")
 }
 
+// mpd's stats: how many songs, albums and artists its database holds, and
+// when it last read the music folder (db_update, in seconds since 1970; 0
+// for never).
+function parseStats(lines) {
+  var raw = parseObject(lines)
+  function int(key) { return parseInt(raw[key], 10) || 0 }
+  return { songs: int("songs"), albums: int("albums"), artists: int("artists"), readAt: int("db_update") }
+}
+
+// "20,107 songs, last read today at 15:28": what mpd holds, and when it
+// last read the folder. now and readAt in ms; time(ms) says a time as this
+// machine does.
+var MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+  "November", "December"]
+function libraryText(stats, now, time) {
+  if (!stats) return ""
+  var songs = formatCount(stats.songs) + " song" + (stats.songs === 1 ? "" : "s")
+  if (!(stats.readAt > 0)) return songs
+  var at = new Date(stats.readAt * 1000)
+  var today = new Date(now)
+  today.setHours(0, 0, 0, 0)
+  var day = new Date(at.getTime())
+  day.setHours(0, 0, 0, 0)
+  var days = Math.round((today.getTime() - day.getTime()) / 86400000)
+  var when = days <= 0 ? "today" : days === 1 ? "yesterday"
+    : "on " + MONTH_NAMES[at.getMonth()] + " " + at.getDate() + (at.getFullYear() !== today.getFullYear() ? ", " + at.getFullYear() : "")
+  return songs + ", last read " + when + " at " + time(at.getTime())
+}
+
+// What a rescan did, said when it's done: before is the songs mpd held when
+// it started (-1 if not known).
+function rescanText(before, stats) {
+  var now = formatCount(stats.songs) + " song" + (stats.songs === 1 ? "" : "s")
+  if (before < 0 || before === stats.songs) return "Read your music: " + now
+  var change = stats.songs - before
+  return "Read your music: " + now + " (" + formatCount(Math.abs(change)) + (change > 0 ? " more" : " fewer") + ")"
+}
+
 function formatTotal(seconds) {
   var minutes = Math.round((seconds || 0) / 60)
   if (minutes < 60) return minutes + " min"
@@ -790,6 +828,9 @@ if (typeof module !== "undefined") {
     formatTime: formatTime,
     formatTotal: formatTotal,
     formatCount: formatCount,
+    parseStats: parseStats,
+    libraryText: libraryText,
+    rescanText: rescanText,
     songTitle: songTitle,
     songArtist: songArtist,
     songYear: songYear

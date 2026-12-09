@@ -277,6 +277,10 @@ print(json.dumps({"username": login.get("username", ""), "password": login.get("
     # mpd takes only absolute paths: "Music" is the one in your home folder.
     [[ $dir == /* ]] || dir=$HOME/$dir
     [[ -d $dir ]] || { echo "omarock-account: no folder $dir" >&2; exit 1; }
+    # mpd reading a folder that's there but empty forgets every song it had,
+    # and empties the queue: a drive's mount point, the drive not mounted.
+    [[ -n $(find -H "$dir" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) ]] \
+      || { echo "omarock-account: $dir is empty. If it's on an external drive, open the drive in Files first" >&2; exit 1; }
     # The config mpd reads, first found, as mpd looks.
     conf=""
     for f in "${XDG_CONFIG_HOME:-$HOME/.config}/mpd/mpd.conf" "$HOME/.mpdconf" "$HOME/.mpd/mpd.conf"; do

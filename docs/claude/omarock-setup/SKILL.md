@@ -64,7 +64,10 @@ below.
 - **The config** needs more than `music_directory`: without `playlist_directory`, mpd
   turns stored playlists off, and omarock's playlists and radio favorites with
   them. Use README.md's six-line mpd.conf, and make its folders. mpd scans on its
-  first start; after that, new music needs `mpc update`.
+  first start; after that, new music needs Rescan (beside "Your music folder" in
+  omarock's settings) or `mpc update`. Never have mpd read the folder while it's
+  empty or missing (an external drive not mounted): read empty, mpd forgets every
+  song and empties the queue. Rescan checks first.
 - **The socket.** omarock reaches mpd only through a unix socket, by default
   `$XDG_RUNTIME_DIR/mpd/socket`, and mpd should listen only there: a
   `bind_to_address` line with a `RuntimeDirectory=mpd` drop-in (README.md, Install

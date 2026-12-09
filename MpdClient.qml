@@ -21,6 +21,13 @@ Item {
   property string lastError: ""
 
   property string musicDirectory: ""
+  // What mpd's database holds (Mpd.parseStats: songs, albums, artists, and
+  // when it last read the music folder), or null before mpd has said.
+  property var stats: null
+  // mpd is reading the music folder (a rescan: omarock's, or mpc update).
+  readonly property bool updating: root.mpdStatus.updating
+  // rescan()'s callbacks, waiting for mpd to finish reading.
+  property var rescanWaiters: []
   // mpd's status as mpd reports it; status is the same with the volume
   // omarock shows (the bus's, where there is one).
   property var mpdStatus: Mpd.parseStatus([])
@@ -216,19 +223,22 @@ Item {
   }
 
   function handleChanges(changes) {
-    var status = false, song = false, queue = false, stored = false
+    var status = false, song = false, queue = false, stored = false, stats = false
     for (var i = 0; i < changes.length; i++) {
       var c = changes[i]
       if (c === "player") { status = true; song = true }
       else if (c === "playlist") { status = true; queue = true; song = true }
-      else if (c === "mixer" || c === "options" || c === "update") status = true
-      else if (c === "database") { root.coverCache = Object.create(null); root.albumFileCache = ({}) }
+      else if (c === "mixer" || c === "options") status = true
+      // A rescan starting or ending, and what it changed.
+      else if (c === "update") { status = true; stats = true }
+      else if (c === "database") { root.coverCache = Object.create(null); root.albumFileCache = ({}); stats = true }
       else if (c === "stored_playlist") stored = true
     }
     if (status) root.refreshStatus()
     if (song) root.refreshCurrentSong()
     if (queue) root.refreshQueue()
     if (stored) root.refreshPlaylists(true)
+    if (stats) root.refreshStats()
   }
 
   function refreshAll() {
@@ -239,6 +249,44 @@ Item {
     root.refreshCurrentSong()
     root.refreshQueue()
     root.refreshPlaylists(false)
+    root.refreshStats()
+  }
+
+  function refreshStats() {
+    root.send("stats", function(lines, error) {
+      if (error === "") root.stats = Mpd.parseStats(lines)
+    })
+  }
+
+  // Has mpd read the music folder again (`update`: new, changed and removed
+  // files), music playing on meanwhile. callback(stats, error) once it's
+  // done, with what mpd then holds. Look at the folder first (Panel's
+  // rescanLibrary): mpd reading a folder that's there but empty (a drive's
+  // mount point, the drive not mounted) forgets every song, and empties the
+  // queue; one that isn't there at all, it leaves as it was.
+  function rescan(callback) {
+    root.send("update", function(lines, error) {
+      if (error !== "") {
+        callback(null, error.replace(/^ACK \[[^\]]*\] \{[^}]*\} /, ""))
+        return
+      }
+      // Every status from here on was asked for after the update: the first
+      // that says mpd isn't reading means it's done (or was done at once).
+      root.rescanWaiters = root.rescanWaiters.concat([callback])
+      root.refreshStatus()
+    })
+  }
+  function rescanEnded(error) {
+    var waiters = root.rescanWaiters
+    root.rescanWaiters = []
+    if (error !== "") {
+      waiters.forEach(function(w) { w(null, error) })
+      return
+    }
+    root.send("stats", function(lines, statsError) {
+      if (statsError === "") root.stats = Mpd.parseStats(lines)
+      waiters.forEach(function(w) { w(statsError === "" ? root.stats : null, statsError) })
+    })
   }
 
   function refreshStatus() {
@@ -250,6 +298,7 @@ Item {
   function applyStatus(lines) {
     var s = Mpd.parseStatus(lines)
     root.mpdStatus = s
+    if (!s.updating && root.rescanWaiters.length > 0) root.rescanEnded("")
     root.elapsedBase = s.elapsed
     root.elapsedAt = Date.now()
     root.elapsed = s.elapsed
@@ -886,6 +935,7 @@ Item {
       if (connected) return
       root.idleGreeted = false
       root.idleChanges = []
+      if (root.rescanWaiters.length > 0) root.rescanEnded("mpd went away before it had read your music")
       reconnectTimer.restart()
     }
     // Disconnect after Quickshell has handed the error over, not while it

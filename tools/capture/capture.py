@@ -328,6 +328,7 @@ def scenarios(host, output, socket_path, command_log, failures):
     apple_network_scenario(host, output, socket_path, failures)
     time_machine_scenario(host, output, socket_path, failures)
     guarded_fields_scenario(host, output, failures)
+    rescan_scenario(host, output, socket_path, failures)
     bounded_scenario(host, failures)
     remote_art_scenario(host, output, socket_path, failures)
 
@@ -4168,6 +4169,132 @@ def outages_scenario(host, socket_path, failures):
              timeout=max(1, 25 - (time.monotonic() - gone)) + 8)
     check(host.state()["artRows"] > 0, "and its art back once it is", failures)
     host.call("settings", "{}")
+
+
+def rescan_scenario(host, output, socket_path, failures):
+    """Marc, 12-09: a Rescan button in the settings, for "people who know
+    nothing of the workings under the hood to be able to fix whatever it was
+    just went wrong" (framework's library read 0 songs after mpd 0.25 read
+    its music folder while the drive wasn't mounted). Rescan looks at the
+    folder first, and doesn't have mpd read one that isn't there or is
+    empty; the music folder's row says how many songs mpd has and when it
+    last read them; and a library with no songs says why where the queue
+    would be, with Rescan right there, and puts a dot on the settings."""
+    music = Path(next(l for l in mpd_query(socket_path, "config") if l.startswith("music_directory: "))[17:])
+    away = music.with_name(music.name + ".away")
+    updates = lambda: sum(1 for l in BRIDGE["mpd_log"].read_text().splitlines() if l.strip() == "update")
+    note = lambda: host.state()["settingNotes"]["musicFolder"]
+    advice = "If it's on an external drive, open the drive in Files, then Rescan."
+    gone = sorted(music.rglob("*.flac"))[0]
+    try:
+        host.call("settings", "{}")
+        host.call("open")
+        wait_for(lambda: host.state()["opened"] and host.state()["library"]["songs"] > 0, "open, mpd's songs known")
+        songs = host.state()["library"]["songs"]
+        host.call("press", ",")
+        wait_for(lambda: host.state()["settingsOpen"] and host.state()["settingsRows"], "settings open")
+        check(re.fullmatch(rf"{songs} songs, last read (today|yesterday) at .+", note()["text"]) is not None
+              and note()["kind"] == "", "the music folder says how many songs mpd has, and when it last read them: "
+              + note()["text"], failures)
+        check("musicFolder:folder:Rescan" in host.state()["settingKinds"], "Rescan beside the music folder", failures)
+
+        # A song's file taken out, then Rescan: → onto the button, Enter.
+        gone.rename(gone.with_suffix(".away"))
+        mpd_client(socket_path, "fake_update_delay 1.5")
+        settings_cursor_to(host, "musicFolder")
+        host.call("press", "Right")
+        check(host.state()["settingsOnButton"], "→ to Rescan", failures)
+        before = updates()
+        host.call("press", "Return")
+        wait_for(lambda: note()["text"] == "Reading your music…", "mpd reading")
+        check(host.state()["notice"] == "Reading your music…", "Rescan: mpd reads the folder, saying so: "
+              + host.state()["notice"], failures)
+        wait_for(lambda: host.state()["notice"].startswith("Read your music"), "read", timeout=10)
+        check(host.state()["notice"] == f"Read your music: {songs - 1} songs (1 fewer)" and updates() == before + 1,
+              "and says what it found once it's done: " + host.state()["notice"], failures)
+        gone.with_suffix(".away").rename(gone)
+
+        # The folder gone (a drive not mounted, its link leading nowhere):
+        # mpd isn't asked to read it.
+        music.rename(away)
+        if not host.state()["settingsOnButton"]: host.call("press", "Right")
+        before = updates()
+        host.call("press", "Return")
+        wait_for(lambda: "isn't there" in host.state()["notice"], "refused")
+        check(host.state()["notice"] == "Your music folder isn't there. " + advice and updates() == before,
+              "a music folder that isn't there isn't read: " + host.state()["notice"], failures)
+        check(note()["kind"] == "bad" and note()["text"] == f"It isn't there. {advice} mpd keeps the {songs - 1} songs it read before.",
+              "the folder's row says so: " + note()["text"], failures)
+        host.grab(output / "settings-folder-missing.png")
+
+        # There, but empty (the drive's mount point): not read either.
+        music.mkdir()
+        host.call("press", "Return")
+        wait_for(lambda: "is empty" in host.state()["notice"], "refused")
+        check(host.state()["notice"] == "Your music folder is empty, so mpd doesn't read it. " + advice and updates() == before,
+              "an empty music folder isn't read: " + host.state()["notice"], failures)
+        check(note()["kind"] == "bad" and note()["text"].startswith("It's empty."), "the folder's row says so: " + note()["text"], failures)
+        check(not host.state()["needsYou"].get("local"), "mpd still has its songs: no dot", failures)
+
+        # What happened on framework: mpd reads the empty folder anyway (mpc
+        # update, or mpd's own reading at start): no songs, and no queue.
+        mpd_client(socket_path, "update")
+        wait_for(lambda: host.state()["library"]["empty"] and host.state()["library"]["folder"] == "empty"
+                 and not host.state()["library"]["updating"], "mpd has no songs", timeout=10)
+        s = host.state()
+        why = "mpd has no songs, and your music folder is empty"
+        check(s["needsYou"].get("local") == "Local music: " + why and s["settingsTabs"][0] == "omarock •"
+              and s["settingsTabTips"].get("omarock •") == "Your music folder: " + why,
+              "an empty library puts a dot on the omarock tab and Local: " + str(s["needsYou"]) + " | "
+              + str(s["settingsTabs"]) + " | " + str(s["settingsTabTips"]), failures)
+        host.call("press", "Escape")
+        wait_for(lambda: not host.state()["settingsOpen"], "settings closed")
+        wait_for(lambda: host.state()["queueLength"] == 0, "the queue emptied")
+        s = host.state()
+        check((s["settingsButton"] or {}).get("text") == "•" and why in (s["settingsButton"] or {}).get("tip", ""),
+              "and on the gear, saying why: " + str(s["settingsButton"]), failures)
+        check(s["library"]["button"] and s["library"]["text"].startswith("mpd has no songs: your music folder (")
+              and s["library"]["text"].endswith(") is empty. Put your music in it, or " + advice[0].lower() + advice[1:]),
+              "where the queue would be: why, and Rescan: " + s["library"]["text"], failures)
+        check(s["hint"].startswith("Enter rescan"), "Enter rescans, with no cursor: " + s["hint"], failures)
+        host.grab(output / "compact-library-empty.png")
+        before = updates()
+        host.call("press", "Return")
+        wait_for(lambda: "is empty" in host.state()["notice"], "Enter: refused")
+        check(updates() == before, "Enter: the empty folder isn't read: " + host.state()["notice"], failures)
+        host.call("press", "e")
+        wait_for(lambda: host.state()["expanded"], "expanded")
+        check(host.state()["library"]["button"], "Rescan in the expanded panel too", failures)
+        host.grab(output / "expanded-library-empty.png")
+        host.call("press", "e")
+        wait_for(lambda: not host.state()["expanded"], "compact")
+
+        # The drive back, opened in Files: the panel opened again looks again,
+        # and a click on Rescan reads it.
+        music.rmdir()
+        away.rename(music)
+        host.call("hide")
+        wait_for(lambda: not host.state()["opened"], "closed")
+        host.call("open")
+        wait_for(lambda: host.state()["library"]["folder"] == "there", "looked at again")
+        check(host.state()["library"]["text"].startswith("mpd has no songs. Rescan reads your music folder ("),
+              "the folder there again: " + host.state()["library"]["text"], failures)
+        check(host.call("clickPanel", "rescanButton") == "ok", "Rescan is a button", failures)
+        wait_for(lambda: host.state()["notice"].startswith("Read your music"), "read", timeout=10)
+        s = host.state()
+        check(s["notice"] == f"Read your music: {songs} songs ({songs} more)" and not s["library"]["empty"]
+              and not s["library"]["button"] and not s["needsYou"].get("local"),
+              "read: the songs back, no dot, no button: " + s["notice"], failures)
+    finally:
+        if away.exists():
+            if music.is_dir() and not any(music.iterdir()): music.rmdir()
+            if not music.exists(): away.rename(music)
+        if gone.with_suffix(".away").exists(): gone.with_suffix(".away").rename(gone)
+        mpd_client(socket_path, "fake_update_delay 0", "update")
+        wait_for(lambda: mpd_query(socket_path, "stats")[2] == f"songs: {len(list(music.rglob('*.flac')))}"
+                 and not any(l.startswith("updating_db") for l in mpd_query(socket_path, "status")), "the library back")
+        mpd_client(socket_path, "fake_queue_reset")
+        host.call("close")
 
 
 def waited(predicate, description, timeout=20):
@@ -8833,6 +8960,7 @@ def main():
                             elif name == "elsewhere": elsewhere_scenario(host, socket_path, failures)
                             elif name == "reconnect": reconnect_scenario(host, socket_path, failures)
                             elif name == "outages": outages_scenario(host, socket_path, failures)
+                            elif name == "rescan": rescan_scenario(host, output, socket_path, failures)
                             elif name == "outside-names": outside_names_scenario(host, socket_path, failures)
                             elif name == "listeners": listeners_scenario(host, socket_path, failures)
                             elif name == "settings-file": settings_file_scenario(host, failures)

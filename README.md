@@ -87,9 +87,10 @@ and **Remove…**, which removes the source and configuration, accounts and keys
 **Apple Music** also needs a bridge running on a Mac: clone omarock on your Mac and run
 `./install` there first.
 
-**omarock's sound output** (also in settings, optional but highly recommended) sends everything
-omarock plays into one output you pick, with one volume, and never anywhere
-else. Most don't need it; it matters if some output must never carry music.
+**omarock's sound output** (also in settings, optional but highly recommended) gives everything
+omarock plays one output and one volume. It plays to your default output, and
+you can move it like any app's sound (Omarchy's audio output switch,
+pavucontrol).
 
 If you keep your plugin up to date with `omarchy plugin update marcewing.omarock`,
 when the plugin detects a newer version of a service than the one running, its
@@ -231,8 +232,11 @@ MPD_HOST=${XDG_RUNTIME_DIR}/mpd/socket
 A client set to `localhost:6600` in its own settings needs the socket's path
 there instead. (Plattenalbum's automatic connection finds the socket by itself.)
 
-mpd scans your music the first time it starts. After you add music later, run
-`mpc update`.
+mpd reads your music the first time it starts. After you add music later,
+press **Rescan** beside "Your music folder" in omarock's settings (or run `mpc
+update`). Rescan first checks that the folder is there and has something in it:
+mpd reading an empty folder, such as an external drive's mount point while the
+drive isn't mounted, forgets every song and empties the queue.
 
 **After a crash,** mpd's own unit leaves it down. A drop-in brings it back
 (paused, with `restore_paused`), waiting longer each time it keeps crashing, up
@@ -347,7 +351,9 @@ stay until you remove them too.
   Open it again and it's as you left it: the search, where you'd browsed to, the
   cursor, an info card or the playlist picker, and the keys where they were (a
   setting you were typing is dropped, not saved).
-- **The queue:** click a song to play it; × or `x` removes it.
+- **The queue:** click a song to play it; × or `x` removes it. When mpd has no
+  songs, it says why (your music folder isn't there, say, or is empty) and
+  offers **Rescan** (Enter).
 - **Search** finds genres, artists, albums, songs and playlists, ignoring case and
   accents ("husker" finds Hüsker Dü). A space also matches punctuation, so "ac dc"
   finds AC/DC. A compilation is one result, not one per artist on it.
@@ -535,8 +541,11 @@ why: a Soloist build getting old, say). A change saves at once.
   key from its file instead, so `ps` shows a stand-in.) The settings screen never shows a password or key: one
   that's set shows as dots, and a new one replaces it. `tools/omarock-account`
   does the same from a terminal.
-- **The music folder** is mpd's `music_directory`. Changing it asks first, then
-  keeps a copy of mpd.conf, changes only that line, and restarts mpd.
+- **The music folder** is mpd's `music_directory`. Its line says how many songs
+  mpd has and when it last read them. **Rescan** (→ then Enter, or a click) has
+  mpd read the folder again, unless it's missing or empty; the music plays on
+  meanwhile. Changing the folder asks first, then keeps a copy of mpd.conf,
+  changes only that line, and restarts mpd; an empty folder isn't taken.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -578,6 +587,10 @@ A few are in the file only, for when you know you need them:
 
 - **"Waiting for mpd…":** mpd isn't on the socket omarock looks at. Check `ls
   $XDG_RUNTIME_DIR/mpd/socket` and `systemctl --user status mpd`, or set `socket` in settings.json.
+- **"mpd has no songs":** the queue and the music folder's line in the settings
+  say why. If the folder is on an external drive that isn't mounted, open the
+  drive in Files, then press **Rescan**. A dot on the gear and on Local marks it
+  until mpd has songs again.
 - **No covers:** omarock reads `cover.jpg` (or `folder.png`, and the like) from each
   album's folder, through mpd. Folders without one show a note.
 - **"Reconnecting…" on a station or channel:** its stream lost its connection

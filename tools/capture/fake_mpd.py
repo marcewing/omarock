@@ -4,7 +4,11 @@
 Serves a made-up library (with accents, covers, compilations and a two-disc
 album) on a unix socket, speaks enough of the protocol for the panel (status,
 queue, idle, list/search/find/count filters, command lists, listfiles,
-config, stored playlists), and logs every command it receives. One stored
+config, stored playlists, stats, update), and logs every command it receives.
+update reads the music folder again as mpd 0.25 does: a song whose file is
+gone leaves the database and the queue; a folder that's there but empty (a
+drive's mount point, the drive not mounted) leaves nothing; one that isn't
+there at all leaves the database as it was. One stored
 playlist, "Late Night", holds a song that has left the library: like mpd,
 listplaylistinfo gives only its file line and load skips it. Like the real library's iTunes
 compilations, one compilation has no AlbumArtist tag, so mpd's rule applies:
@@ -191,6 +195,15 @@ class Fake:
         self.log = log
         self.lock = threading.Condition()
         self.songs = build_library(music)
+        # Every song the library was made with: update keeps those whose
+        # files are still there.
+        self.library = list(self.songs)
+        # update: when the folder was last read (stats' db_update), the job
+        # running (0: none), and how long one takes (fake_update_delay).
+        self.read_at = int(time.time()) - 60
+        self.updating = 0
+        self.last_job = 0
+        self.update_delay = 0.0
         self.queue = []          # [(id, song)]
         self.next_id = 1
         self.state = "play"
@@ -230,6 +243,33 @@ class Fake:
                                       file_of("Schnee")]}
         self.clock = datetime(2026, 10, 1, 21, 0, tzinfo=timezone.utc)
         self.modified = {"Late Night": self.clock}
+
+    def finish_update(self, job):
+        time.sleep(self.update_delay)
+        with self.lock:
+            changed = self.read_folder()
+            self.updating = 0
+            self.read_at = int(time.time())
+            self.changed("update", *(["database"] if changed else []))
+
+    def read_folder(self):
+        """The music folder read again, as mpd 0.25 reads it (checked on a
+        throwaway mpd, 12-08): missing, the database stays as it was; there,
+        each song stays only if its file is, and songs gone leave the queue."""
+        if not self.music.is_dir(): return False
+        present = [s for s in self.library if (self.music / s["file"]).is_file()]
+        if [s["file"] for s in present] == [s["file"] for s in self.songs]: return False
+        gone = {s["file"] for s in self.songs} - {s["file"] for s in present}
+        self.songs = present
+        playing = self.queue[self.current][0] if self.queue and self.current < len(self.queue) else None
+        queue = [(qid, s) for qid, s in self.queue if s["file"] not in gone]
+        if len(queue) != len(self.queue):
+            self.queue = queue
+            ids = [qid for qid, _ in queue]
+            if playing in ids: self.current = ids.index(playing)
+            else: self.current, self.elapsed, self.state = 0, 0.0, "stop"
+            self.changed("playlist", "player")
+        return True
 
     def song_by_file(self, file):
         return next((s for s in self.songs if s["file"] == file), None)
@@ -299,7 +339,29 @@ class Fake:
         if name == "config": return [f"music_directory: {self.music}"]
         if name == "stats":
             return [f"artists: {len({s.get('artist', '') for s in self.songs})}",
-                    f"albums: {len({s.get('album', '') for s in self.songs})}", f"songs: {len(self.songs)}"]
+                    f"albums: {len({s.get('album', '') for s in self.songs})}", f"songs: {len(self.songs)}",
+                    "uptime: 60", f"db_playtime: {round(sum(s['duration'] for s in self.songs))}",
+                    f"db_update: {self.read_at}", "playtime: 0"]
+        if name == "update":
+            # Like mpd: one job at a time; asked again while one runs, it's queued
+            # behind it (here: the same job), and status says updating_db until done.
+            if not self.updating:
+                self.last_job += 1
+                self.updating = self.last_job
+                self.changed("update")
+                threading.Thread(target=self.finish_update, args=(self.updating,), daemon=True).start()
+            return [f"updating_db: {self.updating}"]
+        if name == "fake_update_delay":
+            # Test control, not mpd: an update takes this many seconds.
+            self.update_delay = float(rest[0])
+            return []
+        if name == "fake_queue_reset":
+            # Test control, not mpd: the queue the fake started with, playing.
+            self.queue = []
+            for song in self.songs[:5] + self.songs[9:13]: self.enqueue(song)
+            self.current, self.elapsed, self.started, self.state = 1, 69.0, time.monotonic(), "play"
+            self.changed("playlist", "player")
+            return []
         if name == "status":
             # Like mpd once a starved stream's buffer has run dry: no one gets
             # an answer until the stream sends again.
@@ -313,6 +375,7 @@ class Fake:
                 if self.state != "stop":
                     out += [f"elapsed: {self.position():.3f}", f"duration: {song['duration']:.3f}"]
                     if not self.connecting(): out.append("audio: 44100:16:2")
+            if self.updating: out.append(f"updating_db: {self.updating}")
             if self.error: out.append(f"error: {self.error}")
             return out
         if name == "currentsong":

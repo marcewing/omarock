@@ -93,15 +93,17 @@ Rectangle {
   readonly property var rows: root.allRows.filter(function(r) { return r.tab === root.tab })
   onRowsChanged: if (root.cursor >= root.rows.length) root.cursor = Math.max(0, root.rows.length - 1)
 
-  // A tab with an Update or Fix button on it is marked, so it's seen
-  // without opening every tab.
+  // A tab with an Update or Fix button on it, or a row flagged (the music
+  // folder, while mpd has no songs), is marked, so it's seen without
+  // opening every tab.
+  function marked(r) { return r.when === "fix" || r.flagged === true }
   function needsAttention(tab) {
-    return root.allRows.some(function(r) { return r.tab === tab && r.when === "fix" })
+    return root.allRows.some(function(r) { return r.tab === tab && root.marked(r) })
   }
 
   // What the tab's dot is for, on hover: "Apple Music: The bridge refused …".
   function attentionDetail(tab) {
-    return root.allRows.filter(function(r) { return r.tab === tab && r.when === "fix" })
+    return root.allRows.filter(function(r) { return r.tab === tab && root.marked(r) })
       .map(function(r) { return r.detail || r.label }).join("; ")
   }
 

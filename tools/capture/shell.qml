@@ -552,6 +552,11 @@ ShellRoot {
         // The secrets showing their dots, on every tab.
         settingMasked: p.settingsOpen ? host.settingsView().allRows.filter(function(r) { return host.settingsView().masked(r) }).map(function(r) { return r.key }) : [],
         sourcesState: p.sourcesState, setupLaunched: p.setupLaunched, needsYou: p.needsYou,
+        // Your music: mpd's songs, the folder as last looked at, a rescan
+        // going on, what the empty list says, and its Rescan button shown.
+        library: { empty: p.libraryEmpty, songs: p.clients.mpd.stats ? p.clients.mpd.stats.songs : -1,
+          folder: p.folderState, rescanning: p.rescanning, updating: p.clients.mpd.updating, text: p.libraryEmptyText,
+          button: !!host.findNamed(popup() ? popup().contentItem[0].parent.parent : null, "rescanButton") },
         settingsButton: (function() {
           var pp = host.popup()
           var b = pp ? host.findNamed(pp.contentItem[0].parent.parent, "settingsButton") : null

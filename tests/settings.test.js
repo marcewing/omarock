@@ -141,3 +141,14 @@ test("the radio's relay: Fix… when it's missing or stopped, Update… when it'
   assert.equal(row({ radio: { setUp: true, update: true } }).button, "Update…")
   assert.equal(row({ radio: { setUp: false, update: true } }), undefined)
 })
+
+test("the music folder has Rescan beside it, and its tab's dot while mpd has no songs", () => {
+  const folder = row(Settings.shown({ local: { setUp: true, attention: "" } }), "musicFolder")
+  assert.equal(folder.button, "Rescan")
+  assert.equal(folder.action, "rescanLibrary")
+  assert.ok(!folder.flagged)
+  const empty = row(Settings.shown({ local: { setUp: true, attention: "mpd has no songs, and your music folder isn't there" } }), "musicFolder")
+  assert.equal(empty.flagged, true)
+  assert.equal(empty.detail, "Your music folder: mpd has no songs, and your music folder isn't there")
+  assert.equal(empty.type, "folder")
+})
