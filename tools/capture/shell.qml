@@ -79,6 +79,20 @@ ShellRoot {
       lines: text.lineCount, truncated: text.truncated } : null
   }
 
+  // The source switch's buttons, in the header showing.
+  function sourceSwitch() {
+    var p = popup()
+    return p ? host.findNamed(p.contentItem[0].parent.parent, "sourceSwitch") : null
+  }
+  function sourceButtons() {
+    var group = host.sourceSwitch()
+    return group ? group.children.filter(function(c) { return c.sourceValue !== undefined }) : []
+  }
+  function sourceButton(value) {
+    return host.sourceButtons().filter(function(b) { return b.sourceValue === value })[0] || null
+  }
+  property point sourcePressAt: Qt.point(0, 0)
+
   // The expanded header's buttons, by their text (the gear's is "").
   function headerButtons() {
     var p = popup()
@@ -802,6 +816,33 @@ ShellRoot {
       var done = double ? keyboard.mouseDoubleClickSequence(card, at.x, at.y, Qt.LeftButton, Qt.NoModifier, 100)
         : keyboard.mouseClick(card, at.x, at.y, Qt.LeftButton, Qt.NoModifier, -1)
       return done ? "ok" : "no window"
+    }
+    // The source the header shows lit ("" for none): the one playing, or
+    // the one a switch is under way to.
+    function shownSource(): string {
+      var lit = host.sourceButtons().filter(function(b) { return b.selected })[0]
+      return lit ? lit.sourceValue : ""
+    }
+    // A press on a source's button, then its release where the press was, as
+    // a real pointer's: whatever is there by then gets it.
+    function pressSource(value: string, action: string): string {
+      var p = popup()
+      if (!p) return "No popup"
+      var card = p.contentItem[0].parent.parent
+      if (action === "press") {
+        var b = host.sourceButton(value)
+        if (!b || !b.visible) return "not shown"
+        host.sourcePressAt = b.mapToItem(card, b.width / 2, b.height / 2)
+        return keyboard.mousePress(card, host.sourcePressAt.x, host.sourcePressAt.y, Qt.LeftButton, Qt.NoModifier, -1) ? "ok" : "no window"
+      }
+      return keyboard.mouseRelease(card, host.sourcePressAt.x, host.sourcePressAt.y, Qt.LeftButton, Qt.NoModifier, -1) ? "ok" : "no window"
+    }
+    // Each service's health asked again, as the panel does as it opens.
+    function checkServices(): void {
+      var p = host.panel
+      p.clients.apple.checkHealth()
+      p.clients.spotify.checkHealth()
+      p.clients.sxm.checkHealth()
     }
     // A real click on a named item in the panel (the gear, say).
     function clickPanel(name: string): string {

@@ -329,6 +329,7 @@ def scenarios(host, output, socket_path, command_log, failures):
     time_machine_scenario(host, output, socket_path, failures)
     guarded_fields_scenario(host, output, failures)
     rescan_scenario(host, output, socket_path, failures)
+    source_click_scenario(host, socket_path, failures)
     bounded_scenario(host, failures)
     remote_art_scenario(host, output, socket_path, failures)
 
@@ -4294,6 +4295,89 @@ def rescan_scenario(host, output, socket_path, failures):
         wait_for(lambda: mpd_query(socket_path, "stats")[2] == f"songs: {len(list(music.rglob('*.flac')))}"
                  and not any(l.startswith("updating_db") for l in mpd_query(socket_path, "status")), "the library back")
         mpd_client(socket_path, "fake_queue_reset")
+        host.call("close")
+
+
+def source_click_scenario(host, socket_path, failures):
+    """Marc, 12-09: "Often, I click on omarock in the bar, then click a
+    different source button, and nothing happens. I click it again and it
+    switches." Two things made that:
+    - A switch takes a while (mpd connecting to a station, 0.7 to 1 s on
+      Marc's machine; a service answering), and the clicked button didn't
+      light until it was done: only the notice at the foot said anything.
+      Now the button lights at once, and goes dark again if the switch
+      fails.
+    - The source buttons were a ButtonGroup, whose Repeater made new buttons
+      whenever a source's dot or tooltip changed, as each service's answer
+      does (the panel asks them all as it opens, and each first answer read
+      for an instant as "can't reach"). A press that went to a button made
+      new before its release was lost. Now the buttons stay."""
+    def sxm_offline(seconds):
+        request = urllib.request.Request(BRIDGE["sxm"] + "/v1/fake/offline", data=json.dumps({"closed": seconds}).encode(),
+                                         method="POST", headers={"Content-Type": "application/json", "X-Omarock": "1"})
+        urllib.request.urlopen(request, timeout=5).read()
+
+    def click(value):
+        done = host.call("pressSource", value, "press") == "ok"
+        return host.call("pressSource", value, "release") == "ok" and done
+
+    try:
+        host.call("settings", "{}")
+        host.call("close")
+        host.call("open")
+        wait_for(lambda: host.state()["opened"] and "radio" in host.state()["sources"] and "sxm" in host.state()["sources"],
+                 "the panel, with the radio and SiriusXM")
+        if host.state()["source"] != "local":
+            host.call("setSource", "local")
+            wait_for(lambda: host.state()["source"] == "local", "local music")
+        wait_for(lambda: "sxm" not in host.state()["needsYou"], "SiriusXM answering")
+        check(host.call("shownSource") == "local", "the header lights Local: " + host.call("shownSource"), failures)
+
+        # A switch that takes a while: the button lights on the click.
+        mpd_client(socket_path, "fake_stream_delay 1.5")
+        check(click("radio"), "clicked Radio's button", failures)
+        time.sleep(.3)
+        shown, source = host.call("shownSource"), host.state()["source"]
+        check(source == "local" and shown == "radio",
+              f"while the station connects, Radio's button is lit already (lit {shown}, source {source})", failures)
+        wait_for(lambda: host.state()["source"] == "radio", "the radio", timeout=8)
+        check(host.call("shownSource") == "radio", "and stays lit once it plays: " + host.call("shownSource"), failures)
+        mpd_client(socket_path, "fake_stream_delay 0")
+
+        # A switch that fails: the light goes back to the source playing.
+        sxm_offline(6)
+        gone = time.monotonic()
+        check(click("sxm"), "clicked SiriusXM's button, omarock-sxm out of reach", failures)
+        waited(lambda: host.call("shownSource") != "sxm" and not host.state()["notice"].startswith("Connecting"),
+               "SiriusXM's switch fails", 10)
+        shown, source = host.call("shownSource"), host.state()["source"]
+        check(source == "radio" and shown == "radio",
+              f"the switch failed, and Radio is lit again (lit {shown}, source {source}; {host.state()['notice']!r})", failures)
+
+        # A click a service's answer comes in the middle of: pressed, SiriusXM's
+        # dot appears, let go.
+        time.sleep(max(0, 6.5 - (time.monotonic() - gone)))
+        host.call("checkServices")
+        wait_for(lambda: "sxm" not in host.state()["needsYou"], "SiriusXM back")
+        host.call("setSource", "local")
+        wait_for(lambda: host.state()["source"] == "local" and host.call("shownSource") == "local", "local music")
+        check(host.call("pressSource", "radio", "press") == "ok", "pressed Radio's button", failures)
+        sxm_offline(4)
+        gone = time.monotonic()
+        host.call("checkServices")
+        dot = waited(lambda: "sxm" in host.state()["needsYou"], "SiriusXM's dot", 8)
+        check(dot, "SiriusXM's dot came while the button was held", failures)
+        host.call("pressSource", "radio", "release")
+        check(waited(lambda: host.state()["source"] == "radio", "the radio", 8),
+              f"a click on Radio's button that SiriusXM's dot came in the middle of still switches "
+              f"(source: {host.state()['source']})", failures)
+        time.sleep(max(0, 4.5 - (time.monotonic() - gone)))
+        host.call("checkServices")
+        wait_for(lambda: "sxm" not in host.state()["needsYou"], "SiriusXM back")
+    finally:
+        mpd_client(socket_path, "fake_stream_delay 0")
+        host.call("setSource", "local")
+        waited(lambda: host.state()["source"] == "local", "local again", 8)
         host.call("close")
 
 
@@ -8961,6 +9045,7 @@ def main():
                             elif name == "reconnect": reconnect_scenario(host, socket_path, failures)
                             elif name == "outages": outages_scenario(host, socket_path, failures)
                             elif name == "rescan": rescan_scenario(host, output, socket_path, failures)
+                            elif name == "source-click": source_click_scenario(host, socket_path, failures)
                             elif name == "outside-names": outside_names_scenario(host, socket_path, failures)
                             elif name == "listeners": listeners_scenario(host, socket_path, failures)
                             elif name == "settings-file": settings_file_scenario(host, failures)

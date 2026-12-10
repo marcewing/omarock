@@ -159,9 +159,10 @@ Item {
   }
   function checkHealthNow(callback) {
     root.request("GET", "/v1/health", null, function(data, error) {
-      root.healthKnown = true
       root.available = !!data && data.account === true
       root.lastError = !data ? error : data.account ? (data.error || "") : "No SiriusXM account set up"
+      // Last, as AppleClient's: known only with the answer in.
+      root.healthKnown = true
       if (root.available && root.channels.length === 0) root.refreshChannels()
       if (callback) callback(root.available, root.lastError)
     })

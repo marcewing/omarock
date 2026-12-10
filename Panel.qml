@@ -184,6 +184,8 @@ Panel {
   readonly property var sourceNames: ({ local: "local music", apple: "Apple Music", spotify: "Spotify", sxm: "SiriusXM", radio: "the radio" })
   // Anything listed belongs to the source it came from.
   onSourceChanged: {
+    root.switchingTo = ""
+    switchGiveUp.stop()
     root.triedSource = ""
     root.pickerItem = null
     root.clearSearch()
@@ -884,6 +886,8 @@ Panel {
   // resumes the local song where it was.
   function setSource(name) {
     if (name === root.source) return
+    root.switchingTo = name
+    switchGiveUp.restart()
     root.stopStreamRetry()
     // Leaving Spotify, for anything: it pauses and stops being the source.
     var fromSpotify = root.spotifyMode
@@ -893,6 +897,28 @@ Panel {
     else if (name === "sxm") root.switchToSxm("")
     else if (name === "radio") root.switchToRadio("")
     else root.switchToLocal(fromSpotify)
+  }
+
+  // The source a switch is under way to, shown on its button in the header
+  // from the click on: a switch waits on mpd connecting to a stream or
+  // letting one go (mpd answers no one meanwhile), or on a service, from a
+  // few hundred milliseconds to a second or more, and until the new source
+  // played, only the notice at the panel's foot said anything was happening
+  // (Marc, 12-09: "nothing happens. i click it again and it switches").
+  // Ends when the source changes, when the switch fails (switchEnded: the
+  // notice says why), or after switchGiveUp's wait, the longest mpd has
+  // been seen held by a stream starting (15 s, a station that didn't
+  // answer), and some.
+  property string switchingTo: ""
+  function switchEnded(name) {
+    if (root.switchingTo !== name) return
+    root.switchingTo = ""
+    switchGiveUp.stop()
+  }
+  Timer {
+    id: switchGiveUp
+    interval: 20000
+    onTriggered: root.switchingTo = ""
   }
 
   // m goes around the sources from the one it last tried, while that switch
@@ -928,6 +954,7 @@ Panel {
     sxm.checkHealth(function(ok, error) {
       if (!ok) {
         root.say(error !== "" ? error : "SiriusXM isn't available")
+        root.switchEnded("sxm")
         return
       }
       var go = function() {
@@ -935,6 +962,7 @@ Panel {
         var id = channelId || root.lastChannel || (favorite || sxm.channels[0] || {}).id || ""
         if (id === "") {
           root.say("SiriusXM has no channels")
+          root.switchEnded("sxm")
           return
         }
         root.rememberLocal()
@@ -944,7 +972,11 @@ Panel {
         root.clearSearch()
       }
       if (sxm.channels.length > 0) go()
-      else sxm.refreshChannels(function(data, error) { if (data) go(); else root.say(error) })
+      else sxm.refreshChannels(function(data, error) {
+        if (data) return go()
+        root.say(error)
+        root.switchEnded("sxm")
+      })
     })
   }
 
@@ -973,6 +1005,7 @@ Panel {
     root.tunedName = name
     client.playStream(url, drop, function(error) {
       root.say(error === "" ? "Tuned to " + name : root.streamError(error, name))
+      if (error !== "") root.switchEnded(Radio.isRadio(url) ? "radio" : "sxm")
     })
   }
 
@@ -982,6 +1015,7 @@ Panel {
     var pick = function(station) {
       if (!station) {
         root.say("No station found. Press / and search for one.")
+        root.switchEnded("radio")
         return
       }
       // Only with omarock-radio there to play it: else local music stays as it is.
@@ -991,7 +1025,10 @@ Panel {
         client.setLive(true)
         root.tuneStation(station)
         root.clearSearch()
-      }, function(why) { root.say("Can't play " + station.name.trim() + ": " + why) })
+      }, function(why) {
+        root.say("Can't play " + station.name.trim() + ": " + why)
+        root.switchEnded("radio")
+      })
     }
     var known = radio.stations[uuid || root.lastStation] || radio.favorites[0] || radio.local[0]
     if (known) {
@@ -1008,6 +1045,7 @@ Panel {
   function tuneStation(station) {
     if (!Radio.playable(station)) {
       root.say(station.name.trim() + " " + Radio.unplayable(station))
+      root.switchEnded("radio")
       return
     }
     // Through omarock-radio, which connects only to public servers, and only
@@ -1015,7 +1053,10 @@ Panel {
     radio.whenOurs(function() {
       root.playLive(Radio.streamUrl(station, radio.relay), root.streamPrefixes(), station.name.trim())
       radio.click(station.stationuuid)
-    }, function(why) { root.say("Can't play " + station.name.trim() + ": " + why) })
+    }, function(why) {
+      root.say("Can't play " + station.name.trim() + ": " + why)
+      root.switchEnded("radio")
+    })
   }
 
   // follow: the cursor is on it in the list (not search results), so it
@@ -1065,18 +1106,21 @@ Panel {
   function switchToApple() {
     if (!root.appleConfigured) {
       root.say("Apple Music isn't set up (apple-bridge/README.md)")
+      root.switchEnded("apple")
       return
     }
     root.say("Connecting to Apple Music…")
     apple.checkHealth(function(ok, error) {
       if (!ok) {
         root.say(error !== "" ? error : "Can't reach Apple Music on the Mac")
+        root.switchEnded("apple")
         return
       }
       if (root.appleStream === "") {
         root.say(apple.tokenElsewhere ? "The token saved here was paired with another bridge: pair with this one, in the settings' Apple Music tab"
           : apple.tokenRefused ? "The bridge refused omarock's token: pair again, in the settings' Apple Music tab"
           : "The bridge hasn't given omarock its stream: is its token set? (the settings' Apple Music tab)")
+        root.switchEnded("apple")
         return
       }
       root.rememberLocal()
@@ -1086,7 +1130,11 @@ Panel {
       // rejoins once it has (AppleClient.catchUp), or else it stays behind.
       // By the address its .local name was checked to lead to, never the
       // name, which mpd would look up again each time it connects.
-      client.playStream(Apple.streamAt(root.appleStream, apple.localHost, apple.hostAddress), root.streamPrefixes(), null, "Apple Music")
+      client.playStream(Apple.streamAt(root.appleStream, apple.localHost, apple.hostAddress), root.streamPrefixes(), function(error) {
+        if (error === "") return
+        root.say(root.streamError(error, "Apple Music"))
+        root.switchEnded("apple")
+      }, "Apple Music")
       apple.post("/v1/resume", {}, apple.catchUp, true)
       root.clearSearch()
       root.say("Apple Music")
@@ -1100,11 +1148,15 @@ Panel {
     spotify.checkHealth(function(ok, error) {
       if (!ok) {
         root.say(error !== "" ? error : "Spotify isn't available")
+        root.switchEnded("spotify")
         return
       }
       root.rememberLocal()
       if (root.mpdOnApple) apple.pause()
-      spotify.activate(function(data, activateError) { root.say(activateError !== "" ? activateError : "Spotify") })
+      spotify.activate(function(data, activateError) {
+        root.say(activateError !== "" ? activateError : "Spotify")
+        if (activateError !== "") root.switchEnded("spotify")
+      })
       root.clearSearch()
     })
   }
@@ -4901,32 +4953,52 @@ Panel {
     }
   }
 
-  // Local or Apple Music, when the bridge is set up (m). The compact panel
-  // shows the icons only.
-  component SourceSwitch: ButtonGroup {
+  // The sources switched on, a button each (m goes around them); the compact
+  // panel shows the icons only. Their own Row and Repeater, not a
+  // ButtonGroup: a ButtonGroup's Repeater makes new buttons whenever its
+  // options change at all, and a source's dot and tooltip change with each
+  // answer its service gives (the panel asks them all as it opens), so a
+  // click whose press went to a button made new before its release was
+  // lost. Here the Repeater's model is the sources' names alone, and each
+  // button's dot, tooltip and light follow by binding: the buttons stay.
+  component SourceSwitch: Row {
     id: sourceSwitch
+    objectName: "sourceSwitch"
     property bool iconsOnly: false
-    readonly property var all: [
-      { value: "local", label: "Local", icon: "󱍙", tooltip: "Local music, from mpd (m)" },
-      { value: "apple", label: "Apple Music", icon: "󰀵", tooltip: "Apple Music, from the Mac (m)" },
-      { value: "spotify", label: "Spotify", icon: "󰓇", tooltip: "Spotify, playing on this machine (m)" },
-      { value: "sxm", label: "SiriusXM", icon: "󰑱", tooltip: "SiriusXM's live channels (m)" },
-      { value: "radio", label: "Radio", icon: "󰐹", tooltip: "Internet radio: FM and other stations (m)" }
-    ]
-    visible: root.sources.length > 1
-    focusable: false
-    spacing: Style.space(4)
-    // A source that needs you (root.needsYou) has a dot, as its settings tab does.
-    options: sourceSwitch.all.filter(function(o) { return root.sources.indexOf(o.value) >= 0 }).map(function(o) {
-      var need = root.needsYou[o.value]
-      return { value: o.value, label: (sourceSwitch.iconsOnly ? "" : o.label) + (need ? (sourceSwitch.iconsOnly ? "•" : " •") : ""),
-        icon: o.icon, tooltip: o.tooltip + (need ? "\n• " + need + " (settings: ,)" : "") }
+    readonly property var all: ({
+      local: { label: "Local", icon: "󱍙", tooltip: "Local music, from mpd (m)" },
+      apple: { label: "Apple Music", icon: "󰀵", tooltip: "Apple Music, from the Mac (m)" },
+      spotify: { label: "Spotify", icon: "󰓇", tooltip: "Spotify, playing on this machine (m)" },
+      sxm: { label: "SiriusXM", icon: "󰑱", tooltip: "SiriusXM's live channels (m)" },
+      radio: { label: "Radio", icon: "󰐹", tooltip: "Internet radio: FM and other stations (m)" }
     })
-    value: root.source
-    foreground: root.foreground
-    fontFamily: root.fontFamily
-    fontSize: Style.font.caption
-    onChanged: function(value) { root.setSource(value) }
+    // In this order, only those switched on: an array of names, equal while
+    // the sources are, so the Repeater keeps its buttons.
+    readonly property var shown: ["local", "apple", "spotify", "sxm", "radio"].filter(function(v) { return root.sources.indexOf(v) >= 0 })
+    // The source playing, or the one a switch is under way to (switchingTo).
+    readonly property string value: root.switchingTo !== "" ? root.switchingTo : root.source
+    visible: root.sources.length > 1
+    spacing: Style.space(4)
+
+    Repeater {
+      model: sourceSwitch.shown
+      delegate: Button {
+        required property string modelData
+        // A source that needs you (root.needsYou) has a dot, as its settings tab does.
+        readonly property string need: root.needsYou[modelData] || ""
+        readonly property string sourceValue: modelData
+        text: (sourceSwitch.iconsOnly ? "" : sourceSwitch.all[modelData].label) + (need !== "" ? (sourceSwitch.iconsOnly ? "•" : " •") : "")
+        iconText: sourceSwitch.all[modelData].icon
+        tooltipText: sourceSwitch.all[modelData].tooltip + (need !== "" ? "\n• " + need + " (settings: ,)" : "")
+        selected: modelData === sourceSwitch.value
+        bordered: true
+        foreground: root.foreground
+        background: Commons.Color.background
+        fontFamily: root.fontFamily
+        fontSize: Style.font.caption
+        onClicked: root.setSource(modelData)
+      }
+    }
   }
 
   // Time Machine, once it's switched on in the settings: the year picked, or

@@ -857,6 +857,14 @@ is installed by `./install spotify`. It ends with "0 failure(s)".
 - A ListView given a new array resets its position. omarock's lists use the row
   count as the model and read rows by index, so a list redrawn in place doesn't
   jump.
+- A Repeater given an array makes all its items again whenever the array's
+  contents change (an equal array keeps them), and a click whose press went
+  to an item made again before its release is lost. Omarchy's `ButtonGroup`
+  is such a Repeater over its options, so the header's source buttons are
+  omarock's own: the model is the sources' names alone, and each button's
+  dot, tooltip and light are bindings (`--only source-click`). Likewise a
+  client sets `healthKnown` after the rest of a health answer: set first,
+  the settings and the dots read the answer as "can't reach" for an instant.
 - A property whose name starts with `on` and a capital is taken for a signal
   handler's name, and silently never works.
 - **Names from outside are keys of maps with no prototype**

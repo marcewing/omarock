@@ -404,13 +404,16 @@ Item {
   function checkHealthNow(callback) {
     root.get("/v1/health", function(data, error) {
       root.health = data || {}
-      root.healthKnown = true
       root.reachable = !!data
       root.authorized = !!data && data.authorized === true
       root.healthAuthorized = root.authorized
       root.canPlayCatalog = !!data && data.canPlayCatalog === true
       root.lastError = !data ? error
         : !root.authorized ? root.unauthorizedText : ""
+      // Last: what reads healthKnown (the settings, the header's dots) then
+      // sees the answer whole, not "known" with the rest still unanswered,
+      // which said for an instant that the bridge couldn't be reached.
+      root.healthKnown = true
       if (root.ready && root.genres.length === 0) root.refreshGenres()
       if (data && root.checksToken) {
         if (!root.tokenHere) root.tokenRefused = false
