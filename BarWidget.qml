@@ -51,6 +51,11 @@ BarWidget {
   readonly property string tooltipText: !connected ? "Music · mpd not connected"
     : hasSong ? songText + (album !== "" ? "\n" + album : "") + "\nClick: omarock · Middle-click: play/pause"
     : "Music\nClick: omarock · Middle-click: " + (queueEmpty ? "play a song at random" : "play")
+  // The bar shows a widget's tooltip only while the widget says the pointer
+  // is on it (Bar.qml's targetTooltipHovered), as Omarchy's WidgetButton
+  // does; without this the song's tooltip never showed. The note, with no
+  // song, is a BarIconButton, which says so itself.
+  readonly property bool tooltipHovered: songMouse.visible && songMouse.containsMouse
   // The bar underlines a widget while its panel is open, by default across
   // 55% of it; here, across the cover and the song.
   readonly property real openPanelIndicatorWidth: contents.implicitWidth
@@ -182,6 +187,7 @@ BarWidget {
   // the click too (Marc: "Many times ... I am somehow landing between the
   // album art and the text").
   MouseArea {
+    id: songMouse
     objectName: "songMouse"
     anchors.fill: parent
     visible: root.showSong

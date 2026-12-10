@@ -290,7 +290,14 @@ ShellRoot {
       host.panelSwitches = host.panelSwitches.concat([{ widget: owner === widgetLoader.item, direction: direction }])
       return true
     }
+    // The bar's tooltip, by Bar.qml's rule (targetTooltipHovered): shown
+    // only while the widget says the pointer is on it.
+    _showTooltip: function(target, text) {
+      host.barTooltip = !!target && target.visible !== false && target.opacity !== 0 && target.tooltipHovered === true ? text : ""
+    }
+    _hideTooltip: function(target) { host.barTooltip = "" }
   }
+  property string barTooltip: ""
 
   FloatingWindow {
     id: barWindow
@@ -619,7 +626,7 @@ ShellRoot {
                width: host.widget.implicitWidth, indicatorWidth: host.widget.openPanelIndicatorWidth,
                coverWidth: host.findNamed(host.widget, "cover") ? host.findNamed(host.widget, "cover").width : 0,
                songWidth: host.findNamed(host.widget, "song") ? host.findNamed(host.widget, "song").width : 0,
-               tooltip: host.widget.tooltipText,
+               tooltip: host.widget.tooltipText, tooltipShown: host.barTooltip,
                // Its song: cut short or scrolling, and how far along.
                scrolling: host.findNamed(host.widget, "songLabel") ? host.findNamed(host.widget, "songLabel").scrolling : false,
                overflowing: host.findNamed(host.widget, "songLabel") ? host.findNamed(host.widget, "songLabel").overflowing : false,
@@ -860,6 +867,16 @@ ShellRoot {
       if (!song) return "not shown"
       var x = where === "gap" ? song.mapToItem(w, -1, 0).x : 1
       return keyboard.mouseClick(w, Math.round(x), 1, Qt.LeftButton, Qt.NoModifier, -1) ? "ok" : "no window"
+    }
+    // The pointer onto a bar item (note, cover, song), or off the bar ("").
+    function hoverBar(name: string): string {
+      var w = host.widget
+      if (name === "") return keyboard.mouseMove(w, w.width + 40, w.height / 2, -1, Qt.NoButton, Qt.NoModifier) ? "ok" : "no window"
+      var item = host.findNamed(w, name)
+      if (!item || !item.visible) return "not shown"
+      var at = item.mapToItem(w, item.width / 2, item.height / 2)
+      keyboard.mouseMove(w, at.x - 1, at.y, -1, Qt.NoButton, Qt.NoModifier)
+      return keyboard.mouseMove(w, at.x, at.y, -1, Qt.NoButton, Qt.NoModifier) ? "ok" : "no window"
     }
     // A real click on a bar item (note, cover, song); middle: a middle click.
     function clickBar(name: string, middle: bool): string {

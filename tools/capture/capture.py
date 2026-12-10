@@ -357,6 +357,14 @@ def bar_scenario(host, output, socket_path, failures):
     s = host.state()
     check(s["bar"]["showSong"] and s["bar"]["text"] == s["nowPlaying"].split(" · ")[1] + " — " + s["nowPlaying"].split(" · ")[0],
           "the bar shows Artist — Song: " + s["bar"]["text"], failures)
+    # Its tooltip, which the bar shows only while the widget says the
+    # pointer is on it (tooltipHovered): it never showed before 12-09.
+    check(host.call("hoverBar", "song") == "ok", "the pointer onto the bar's song", failures)
+    check(waited(lambda: host.state()["bar"]["tooltipShown"] == s["bar"]["tooltip"] != "", "the bar's tooltip", 3),
+          f"the bar shows the song's tooltip: {host.state()['bar']['tooltipShown']!r}", failures)
+    host.call("hoverBar", "")
+    check(waited(lambda: host.state()["bar"]["tooltipShown"] == "", "the tooltip gone", 3),
+          f"and hides it once the pointer leaves: {host.state()['bar']['tooltipShown']!r}", failures)
     check(all(host.call("clickBar", name, "false") == "not shown" for name in ("previous", "playPause", "next")),
           "no ⏮ ⏯ ⏭ in the bar", failures)
     # The bar underlines the widget while the panel is open: across the
