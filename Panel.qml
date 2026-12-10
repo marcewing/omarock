@@ -420,11 +420,47 @@ Panel {
   // The time the settings opened, for "last read today at 15:28".
   property real notesNow: Date.now()
   readonly property string musicFolderShown: client.musicDirectory.replace(Quickshell.env("HOME"), "~")
-  // What's wrong with your music, for the dots (needsYou), or "".
+  // What's wrong with your music, for the dots (needsYou), or "": no songs,
+  // and the music folder not there, or mpd had songs from it before (a
+  // drive's empty mount point read). A library that has never had songs
+  // (a new machine's empty ~/Music) is no problem: where the queue would
+  // be says so, with Rescan, and nothing else does.
   readonly property string libraryProblem: !root.libraryEmpty || root.rescanning || client.updating ? ""
     : root.folderState === "missing" ? "mpd has no songs, and your music folder isn't there"
+    : !root.hadSongs ? ""
     : root.folderState === "empty" ? "mpd has no songs, and your music folder is empty"
     : "mpd has no songs from your music folder"
+  // The music folder mpd last had songs from, kept in
+  // ~/.local/state/omarock/library.json once the panel has seen them.
+  property string songsSeenIn: ""
+  property bool songsSeenRead: false
+  readonly property string libraryStateDir: Quickshell.env("HOME") + "/.local/state/omarock"
+  readonly property bool hadSongs: root.songsSeenIn !== "" && root.songsSeenIn === client.musicDirectory
+  readonly property bool libraryHasSongs: client.ready && !!client.stats && client.stats.songs > 0
+  // No songs from a folder that has never had any.
+  readonly property bool libraryNew: root.libraryEmpty && !root.hadSongs
+  function noteSongsSeen() {
+    if (!root.songsSeenRead || !root.libraryHasSongs || client.musicDirectory === "" || root.hadSongs) return
+    root.songsSeenIn = client.musicDirectory
+    songsSeenWriter.replaceFile(root.libraryStateDir, "library.json", JSON.stringify({ songsFrom: client.musicDirectory }) + "\n")
+  }
+  onLibraryHasSongsChanged: root.noteSongsSeen()
+  Job {
+    id: songsSeenReader
+    command: ["head", "-c", "65536", root.libraryStateDir + "/library.json"]
+    deadline: 10000
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var data = Reply.parse(text, 65536).data
+        root.songsSeenIn = data && typeof data.songsFrom === "string" ? data.songsFrom : ""
+        root.songsSeenRead = true
+        root.noteSongsSeen()
+      }
+    }
+    stderr: StdioCollector {}
+  }
+  StdinProcess { id: songsSeenWriter; deadline: 10000 }
   // The same, said in full where the queue would be, with Rescan under it.
   readonly property string libraryEmptyText: {
     var folder = root.musicFolderShown !== "" ? "your music folder (" + root.musicFolderShown + ")" : "your music folder"
@@ -441,7 +477,10 @@ Panel {
   onLibraryEmptyChanged: if (root.libraryEmpty) root.lookAtFolder(null)
   Connections {
     target: client
-    function onMusicDirectoryChanged() { root.folderState = "" }
+    function onMusicDirectoryChanged() {
+      root.folderState = ""
+      root.noteSongsSeen()
+    }
   }
 
   // Looks at the music folder: then(state) with folderState's word. The
@@ -595,9 +634,9 @@ Panel {
         : root.rescanning ? note("Looking at the folder…")
         : root.folderState === "missing" ? note("It isn't there. " + root.driveAdvice
           + (client.stats && client.stats.songs > 0 ? " mpd keeps the " + root.countText(client.stats.songs, "song") + " it read before." : ""), "bad")
-        : root.folderState === "empty" ? note("It's empty. Put your music in it, or if it's on an external drive, open the drive in Files, then Rescan.", "bad")
+        : root.folderState === "empty" ? note("It's empty. Put your music in it, or if it's on an external drive, open the drive in Files, then Rescan.", root.libraryNew ? "" : "bad")
         : root.folderState === "unreadable" ? note("omarock isn't allowed to look in it", "bad")
-        : root.libraryEmpty ? note("mpd has no songs from it: Rescan reads it", "bad")
+        : root.libraryEmpty ? note("mpd has no songs from it: Rescan reads it", root.libraryNew ? "" : "bad")
         : note(Mpd.libraryText(client.stats, root.notesNow, function(at) {
             return new Date(at).toLocaleTimeString(Qt.locale(), Locale.ShortFormat)
           })),
@@ -1326,6 +1365,7 @@ Panel {
   }
 
   Component.onCompleted: {
+    songsSeenReader.running = true
     console.info("omarock " + root.version + " loaded")
     root.readSources()
     ownPrivate.running = true

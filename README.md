@@ -590,7 +590,8 @@ A few are in the file only, for when you know you need them:
 - **"mpd has no songs":** the queue and the music folder's line in the settings
   say why. If the folder is on an external drive that isn't mounted, open the
   drive in Files, then press **Rescan**. A dot on the gear and on Local marks it
-  until mpd has songs again.
+  until mpd has songs again, if the folder isn't there or mpd had songs from it
+  before. A new, empty music folder gets no dot.
 - **No covers:** omarock reads `cover.jpg` (or `folder.png`, and the like) from each
   album's folder, through mpd. Folders without one show a note.
 - **"Reconnecting…" on a station or channel:** its stream lost its connection

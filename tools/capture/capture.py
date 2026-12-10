@@ -4195,11 +4195,16 @@ def rescan_scenario(host, output, socket_path, failures):
     note = lambda: host.state()["settingNotes"]["musicFolder"]
     advice = "If it's on an external drive, open the drive in Files, then Rescan."
     gone = sorted(music.rglob("*.flac"))[0]
+    # The music folder mpd has had songs from, as the panel keeps it.
+    seen = BRIDGE["config"].parents[2] / ".local/state/omarock/library.json"
+    seen_from = lambda: json.loads(seen.read_text()).get("songsFrom") if seen.exists() else None
     try:
         host.call("settings", "{}")
         host.call("open")
         wait_for(lambda: host.state()["opened"] and host.state()["library"]["songs"] > 0, "open, mpd's songs known")
         songs = host.state()["library"]["songs"]
+        check(waited(lambda: seen_from() == str(music), "library.json", 5),
+              f"the panel keeps the folder mpd has had songs from: {seen_from()!r}", failures)
         host.call("press", ",")
         wait_for(lambda: host.state()["settingsOpen"] and host.state()["settingsRows"], "settings open")
         check(re.fullmatch(rf"{songs} songs, last read (today|yesterday) at .+", note()["text"]) is not None
@@ -4278,6 +4283,38 @@ def rescan_scenario(host, output, socket_path, failures):
         host.call("press", "e")
         wait_for(lambda: not host.state()["expanded"], "compact")
 
+        # A library that has never had songs from its folder (a new
+        # machine's empty ~/Music, Marc's laptop): where the queue would be
+        # says so, with Rescan, but there's no dot. A folder that isn't
+        # there has one still.
+        seen.unlink()
+        host.call("reload")
+        wait_for(lambda: host.call("state", quiet=True) != "", "the widget again")
+        host.call("open")
+        wait_for(lambda: host.state()["opened"] and host.state()["library"]["empty"]
+                 and host.state()["library"]["folder"] == "empty", "an empty library, looked at")
+        host.settle(.5)
+        s = host.state()
+        check(not s["needsYou"].get("local") and "mpd has no songs" not in (s["settingsButton"] or {}).get("tip", ""),
+              "a library that has never had songs: no dot on Local or the gear: " + str(s["needsYou"]), failures)
+        check(s["library"]["button"] and s["library"]["text"].startswith("mpd has no songs: your music folder ("),
+              "where the queue would be: why, and Rescan: " + s["library"]["text"], failures)
+        check(not seen.exists(), "and nothing kept for a library with no songs", failures)
+        host.call("press", ",")
+        wait_for(lambda: host.state()["settingsOpen"] and host.state()["settingsRows"], "settings open")
+        check(note()["kind"] == "" and note()["text"].startswith("It's empty."),
+              "the folder's row says it's empty, not as a problem: " + str(note()), failures)
+        host.call("press", "Escape")
+        wait_for(lambda: not host.state()["settingsOpen"], "settings closed")
+        music.rmdir()
+        host.call("hide")
+        wait_for(lambda: not host.state()["opened"], "closed")
+        host.call("open")
+        wait_for(lambda: host.state()["library"]["folder"] == "missing", "looked at: missing")
+        check(host.state()["needsYou"].get("local") == "Local music: mpd has no songs, and your music folder isn't there",
+              "the folder not there: a dot, songs or not before: " + str(host.state()["needsYou"]), failures)
+        music.mkdir()
+
         # The drive back, opened in Files: the panel opened again looks again,
         # and a click on Rescan reads it.
         music.rmdir()
@@ -4294,6 +4331,8 @@ def rescan_scenario(host, output, socket_path, failures):
         check(s["notice"] == f"Read your music: {songs} songs ({songs} more)" and not s["library"]["empty"]
               and not s["library"]["button"] and not s["needsYou"].get("local"),
               "read: the songs back, no dot, no button: " + s["notice"], failures)
+        check(waited(lambda: seen_from() == str(music), "library.json", 5),
+              f"and the folder is kept again as one with songs: {seen_from()!r}", failures)
     finally:
         if away.exists():
             if music.is_dir() and not any(music.iterdir()): music.rmdir()

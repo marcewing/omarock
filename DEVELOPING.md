@@ -754,7 +754,10 @@ is installed by `./install spotify`. It ends with "0 failure(s)".
   and has mpd read it only when it has something in it; `./install` and
   `omarock-account music-folder` do the same. A library with no songs says why
   where the queue would be, with Rescan, and is a dot on the gear and Local
-  (`Panel.libraryProblem`). The folder is looked at only then, on a Rescan,
+  (`Panel.libraryProblem`) when the folder isn't there, or mpd had songs from
+  it before: the panel keeps the folder it last saw songs from in
+  `~/.local/state/omarock/library.json`, so a new machine's empty `~/Music`
+  isn't a problem to fix. The folder is looked at only then, on a Rescan,
   and when the panel or the settings open while there's a problem: it may be
   on a drive that sleeps. `update` answers at once (`updating_db: N`); status
   says `updating_db` until it's done, so the first status without it after
