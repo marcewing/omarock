@@ -268,7 +268,16 @@ if [[ $(setting spotify false) == true ]] || [[ -e $HOME/.config/systemd/user/om
     else bad "Soloist's key is on its command line, where every account here can read it: Update… in omarock's settings (Spotify), or tools/install-spotify --start"; fi
     run=$(systemctl --user show -p InvocationID --value omarock-soloist)
     said() { journalctl --user --no-pager -q -o cat "_SYSTEMD_INVOCATION_ID=$run" 2>/dev/null | matches "$1"; }
-    if said '^omarock-soloist: guards 127\.0\.0\.1:'; then
+    # It says each of these once, so they age out of the journal while Soloist
+    # runs on. The key's line is its first: with that gone too, the log doesn't
+    # reach back to Soloist's start, and what tells is whether the shim is in
+    # the Soloist running (replaced on disk since, it's still in there).
+    guards() {  # PATTERN: its line for a port
+      said "$1" && return 0
+      said '^omarock-soloist: handed Soloist its key' && return 1
+      matches -E '/omarock-soloist-shim\.so( \(deleted\))?$' "/proc/$pid/maps" 2>/dev/null
+    }
+    if guards '^omarock-soloist: guards 127\.0\.0\.1:'; then
       ok "only your account reaches Soloist's control port"
     else
       bad "Soloist's control port isn't guarded (no word from omarock's shim): Update… in omarock's settings (Spotify), or tools/install-spotify --start"
@@ -280,7 +289,7 @@ if [[ $(setting spotify false) == true ]] || [[ -e $HOME/.config/systemd/user/om
     if [[ -n $dport && -n $at ]]; then
       (exec 3<>"/dev/tcp/$at/$dport" && sleep 0.5) 2>/dev/null
       sleep 0.3
-      if said "^omarock-soloist: guards [^ ]*:$dport: of this machine"; then
+      if guards "^omarock-soloist: guards [^ ]*:$dport: of this machine"; then
         ok "of this machine's programs, only yours reach Soloist's Spotify Connect discovery (other machines' do, for pairing)"
       else
         bad "Soloist's Spotify Connect discovery isn't guarded from this machine's other accounts: Update… in omarock's settings (Spotify), or tools/install-spotify --start"

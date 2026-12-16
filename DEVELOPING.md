@@ -71,7 +71,7 @@ mpd with mpd's `null` output, or a private PipeWire.
 | `apple-bridge/` | The Apple Music bridge, a macOS app, and its API (`API.md`) |
 | `patches/` | The mpd-mpris patch that makes Apple Music's stream play well, and the mpd one (merged upstream) |
 | `tools/` | Installers (`install-audio`, `install-spotify`, `install-sxm`, `install-radio`, `update-soloist`, `build-mpd-mpris`; `pin-sxm` writes `sxm/requirements.txt`), CLIs (`omarock-am`, `omarock-sp`, `omarock-volume`, `omarock-account`, `omarock-sources`, `omarock-resolve`), how `./install`, `omarock-account` and the installers change your files (`omarock-files`), the panel's cover fetcher (`omarock-art`), and the test harness (`capture/`) |
-| `tests/` | node tests for the pure helpers, `test_art.py` for `tools/omarock-art`, `test_install_files.py` for how `./install` changes your files, `test_install_sxm.py` for `tools/install-sxm`, `test_update_soloist.py` for `tools/update-soloist status`, `test_units.py` for the user units' restarts and isolated Python, and `test_cli_names.py` for names from outside in `omarock-sp` and `omarock-am` |
+| `tests/` | node tests for the pure helpers, `test_art.py` for `tools/omarock-art`, `test_install_files.py` for how `./install` changes your files, `test_install_sxm.py` for `tools/install-sxm`, `test_update_soloist.py` for `tools/update-soloist status`, `test_units.py` for the user units' restarts and isolated Python, `test_cli_names.py` for names from outside in `omarock-sp` and `omarock-am`, and `test_doctor.py` for what `omarock-doctor` says of Soloist's guard |
 
 ## How it works
 
@@ -520,6 +520,7 @@ python3 -I tests/test_install_sxm.py                    # install-sxm: wheels on
 python3 -I tests/test_update_soloist.py                 # update-soloist status, cut short by a deadline
 python3 -I tests/test_units.py                          # the user units: restarts that back off, isolated Python
 python3 -I tests/test_cli_names.py                      # omarock-sp, omarock-am: a name's line breaks start no line
+python3 -I tests/test_doctor.py                         # omarock-doctor: Soloist's guard, its log aged out
 python3 -I spotify/test_soloist_shim.py
 dbus-run-session -- python3 -I spotify/test_mpris.py
 apple-bridge/test-scripts.zsh                           # on a Mac: the bridge scripts
